@@ -91,6 +91,15 @@ Gemini CLI is an external tool with its own upstream runtime requirements. Proof
 > [!NOTE]
 > ProofLoop does not require a Gemini Developer API key. Access, quotas, and subscription eligibility depend on your Google account and CLI authentication method; an existing subscription is not a guarantee of unlimited usage.
 
+### 1b. Check your setup
+
+```bash
+bun install --frozen-lockfile
+bun run setup          # add --pull to download missing Ollama models
+```
+
+It lists anything missing with the command to fix it on your system.
+
 ### 2. Install and run
 
 ```bash
@@ -139,6 +148,49 @@ bun run cli search indeed "Software Engineer" "Bengaluru" india
 - This integration enables **Indeed and LinkedIn only**. Naukri and other impersonating JobSpy connectors are not enabled. Google discovery is unavailable upstream. Portal login, CAPTCHA, screening, and submission remain manual.
 
 Upstream: [speedyapply/JobSpy](https://github.com/speedyapply/JobSpy), [MIT license](https://github.com/speedyapply/JobSpy/blob/main/LICENSE). JobSpy discovers openings; it does not submit applications. No paid discovery API key is required, but network access and provider availability are not guaranteed.
+
+### Optional: a local model with Ollama
+
+Install [Ollama](https://ollama.com), pull a model, and start ProofLoop with it:
+
+```bash
+ollama pull qwen2.5:7b-instruct
+LLM_PROVIDER=ollama OLLAMA_MODEL=qwen2.5:7b-instruct bun run dev
+```
+
+Drafting, LaTeX tailoring and research then run on your computer. Larger models follow the rules better; 7B models work but need more review. ProofLoop refuses an `OLLAMA_URL` that is not on this computer unless you set `OLLAMA_ALLOW_REMOTE=1`, because prompts include your CV.
+
+### Optional: an Overleaf LaTeX resume
+
+In **Profile & sources**, upload your Overleaf project ZIP (Overleaf: Menu → Download → Source). ProofLoop finds `main.tex` (or `resume.tex` / `cv.tex`). For each job, the model proposes small edits to the resume body only; unsafe edits are skipped, new numbers are flagged, and the project is compiled locally with shell escape off. If the compile fails, the model gets the errors and two tries to fix them; after that your original resume is kept. In **Review** you can edit the LaTeX source directly; **Download LaTeX ZIP** gives you the tailored project for Overleaf.
+
+Install a compiler for real PDFs. [Tectonic](https://tectonic-typesetting.github.io) is recommended because it fetches packages itself; TeX Live (`latexmk` or `pdflatex`) also works. Without one, ProofLoop makes a plain-text PDF stand-in and says so.
+
+### Optional: research
+
+Run a local [SearXNG](https://docs.searxng.org) with its JSON format enabled and set `SEARXNG_URL`, or set `SEARCH_PROVIDER=ollama` with an `OLLAMA_API_KEY` for Ollama's web search. Open **Research**, or select **Research** on a job. The model plans searches, ProofLoop reads up to six public pages, and the model writes findings with numbered sources, a plan, and things to double-check. It only reads; it never applies or contacts anyone. Search queries leave your computer; your CV does not.
+
+### More boards and batches
+
+- Sources now include **Ashby**, **Workable** and **SmartRecruiters** company boards, by slug.
+- Set `SCAN_INTERVAL_MINUTES` (minimum 30) to scan connected boards on a timer while the app runs.
+- The same role listed by two boards is flagged, and a second application for it is refused.
+- **Prepare top 5** drafts your best open matches. **Approve ticked** approves drafts you ticked as reviewed. **Open approved in turn** runs assisted apply one application at a time and stops at any login, CAPTCHA or unrecognised form so you can handle it, then **Continue queue**. Final submission stays yours.
+
+### Wider discovery, saved logins and the tracker
+
+- **Discover career sites** (Profile & sources): paste company websites, one per line. ProofLoop reads each site politely (robots.txt, a pause between requests, a few pages per company), finds its job platform, including **Workday**, or reads schema.org job listings from its careers page, and adds everything as sources. With web search set up, enter a role to find company boards on each platform.
+- **Saved logins** (Profile & sources): create a vault with a passphrase, then save logins per site. They are encrypted on your computer. Assisted apply signs in only on that exact site over https, tries once, and still stops for CAPTCHAs and codes. LinkedIn and Indeed forbid automated sign-in, so don't save logins for them.
+- **Tracker**: every job found and its stage, plus every failed or paused link with the reason. **Fill manually** opens a kit with the link, your details, the cover letter and the tailored CV, ready to copy or upload.
+
+### Quality, matching, answers and analytics
+
+- **Resume quality check** (Review): flags job keywords and numbers in a tailored resume that aren't in your master resume, dropped keywords, and gaps.
+- **Smarter match scores**: with Ollama, jobs are also ranked by meaning using a local embedding model (`ollama pull nomic-embed-text`).
+- **Screening answers** (Profile): save answers once; after assisted apply, ProofLoop suggests matching answers and fills each only when you press Fill and confirm.
+- **What gets replies** (Applications): reply and interview rates by source, resume version and match score.
+
+See [docs/PLAN.md](docs/PLAN.md) for the design, edge cases, and what is deliberately not automated.
 
 ## Dashboard guide
 
@@ -203,6 +255,13 @@ Run these commands from the project root **while the local server is running**. 
 | `bun run cli assist <application-id>` | Open or retry an approved application's Chrome handoff. |
 | `bun run cli submitted <application-id>` | Record submission after you have verified it in the portal. |
 | `bun run cli outcome <application-id> <interview\|offer\|rejected\|hired\|withdrawn\|no_response> [note]` | Record an outcome you actually received for a submitted application. |
+| `bun run cli prepare-top [count]` | Draft up to 10 of your best open matches above your threshold. |
+| `bun run cli approve-many <application-id> [...]` | Approve several reviewed drafts as last saved. |
+| `bun run cli assist-queue [application-id ...]` | Open approved applications in Chrome one at a time; stops at logins, CAPTCHAs and unknown forms. |
+| `bun run cli research "<goal>" [job-id]` | Run the research agent and print findings, plan and sources. |
+| `bun run cli discover <company-site> [...]` | Find job platforms and listings on company sites and add them as sources. |
+| `bun run cli find-boards "<role>" [location]` | Search job platforms for company boards hiring for a role. |
+| `bun run cli failures` | List failed or paused links with reasons. |
 
 CLI commands are direct API actions and do not display the dashboard's confirmation dialogs. Approve only reviewed materials, obtain permission before sharing documents, and never mark submitted before verifying the actual portal submission. Unlike dashboard approval, CLI approval uses the draft already saved on the server. Outcomes can be recorded only after confirmed submission, are never inferred, and do not contact the employer.
 
@@ -225,6 +284,19 @@ PROOFLOOP_URL=http://127.0.0.1:3000
 | `PORT` | Server | Local listening port; defaults to `3000`. |
 | `DATA_DIRECTORY` | Server | SQLite, generated PDFs, and persistent Chrome profile location; defaults to `.data` relative to the working directory. |
 | `PROOFLOOP_URL` | CLI | Address of the running service; update it if you change the server port. |
+| `LLM_PROVIDER` | Drafting, LaTeX, research | `gemini` (default) or `ollama`. |
+| `OLLAMA_URL` / `OLLAMA_MODEL` | Ollama | Defaults `http://127.0.0.1:11434` and `qwen2.5:7b-instruct`. |
+| `LLM_TIMEOUT_MS` | Models | Per-call timeout; defaults to 5 minutes for Ollama, 2 for Gemini. |
+| `LATEX_ENGINE` | LaTeX | `auto` (tectonic, then latexmk, then pdflatex), or one engine by name. |
+| `SEARXNG_URL` / `SEARCH_PROVIDER` / `OLLAMA_API_KEY` | Research | Web search backend; research is off until one is set. |
+| `SCAN_INTERVAL_MINUTES` | Discovery | Timed scans of connected boards; off by default, minimum 30. |
+| `ASSIST_HOST_DELAY_MS` | Assisted apply queue | Wait between two portals on the same host; default 15000. |
+| `ASSIST_CHALLENGE_WAIT_MS` | Assisted apply | How long to wait for you to solve a CAPTCHA in the Chrome tab before pausing; default 120000. |
+| `LATEX_TIMEOUT_MS` | LaTeX | Compile time limit; default 180000 (Tectonic's first run downloads packages). |
+| `OLLAMA_MAX_CTX` | Ollama | Largest context window ProofLoop asks for; default 65536. Lower it if your model or memory is smaller. |
+| `PROOFLOOP_BROWSER_CHANNEL` | Assisted apply | `chrome` (default) or `chromium` for Playwright's Chromium. |
+| `EMBED_MODEL` / `SEMANTIC_MATCH` / `SEMANTIC_WEIGHT` | Matching | Embedding model (default `nomic-embed-text`); `1`/`0` to force on or off (on by default with Ollama); share of the meaning score, default 0.5. |
+| `PROOFLOOP_VAULT_PASSPHRASE` | Saved logins | Optional: unlock the vault at start. Safer to unlock in the dashboard instead. |
 | `JOBSPY_PYTHON` | Discovery | Optional absolute path to a Python executable with JobSpy installed; defaults to the isolated environment under `DATA_DIRECTORY/jobspy-venv`. |
 
 The server binds to `127.0.0.1`. Start commands from the project root. If you move `DATA_DIRECTORY`, exclude the new location from Git before storing personal data there.
@@ -277,7 +349,21 @@ proofloop/
 │   ├── jobspy.js             Bounded Bun-to-Python discovery bridge and setup
 │   ├── jobspy_worker.py      JobSpy search and result serialization
 │   ├── matcher.js            CV-supported heuristic job ranking
-│   ├── gemini.js             Gemini CLI prompts and validated draft output
+│   ├── gemini.js             Draft prompts and validated draft output
+│   ├── llm.js                Gemini CLI or local Ollama model calls, errors, JSON retry
+│   ├── latex.js              Overleaf import, guarded LaTeX edits, compile, repair, fallback
+│   ├── zip.js                Safe ZIP reading and writing for Overleaf projects
+│   ├── research.js           Read-only research agent with cited findings
+│   ├── queue.js              Duplicate checks, batch prepare, assisted-apply queue
+│   ├── discovery.js          Polite career-site discovery, schema.org jobs, robots.txt
+│   ├── vault.js              Encrypted saved logins (scrypt + AES-256-GCM)
+│   ├── http.js               Per-host queues, backoff with jitter, Retry-After, caching
+│   ├── challenge.js          CAPTCHA and bot-check detection (detect and pause only)
+│   ├── quality.js            Tailored-resume fact and keyword check
+│   ├── semantic.js           Local embedding match scores
+│   ├── answers.js            Screening answer bank and matching
+│   ├── analytics.js          Reply and interview rates
+│   ├── setup.js              Setup check (bun run setup)
 │   ├── documents.js          CV text extraction, PDF generation, and ATS checks
 │   ├── assistedApply.js      Visible Chrome sessions and conservative prefill
 │   └── cli.js                Local API command-line client
@@ -310,8 +396,8 @@ The HTMX dashboard receives HTML fragments from Express; the CLI uses the same s
 
 ## Current boundaries
 
-- Discovery supports **public Greenhouse and Lever company boards** and optional **LinkedIn/Indeed search via JobSpy**. Naukri and other JobSpy providers are not enabled; no platform-specific application submission is implemented.
-- Scans are manual. There is no scheduled background search, mass application sending, email automation, or WhatsApp integration.
+- Discovery supports **public Greenhouse, Lever, Ashby, Workable, SmartRecruiters and Workday boards**, **career pages with schema.org job data**, and optional **LinkedIn/Indeed search via JobSpy**. Naukri and other JobSpy providers are not enabled; no platform-specific application submission is implemented.
+- Scans are manual unless `SCAN_INTERVAL_MINUTES` is set, and then run only while the app is open. There is no mass application sending, email automation, or WhatsApp integration.
 - There is no CAPTCHA solving, stealth browser behavior, automated screening, or final portal submission.
 - Outcomes are user-recorded only. There is no email or portal-reply sync, outcome inference, employer contact, or follow-up sending; the 10-day flag is a local reminder.
 - Drafts require fact-checking. PDF formatting, match scores, and the mechanical ATS check cannot guarantee ATS acceptance or interviews.

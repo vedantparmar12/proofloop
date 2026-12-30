@@ -1,6 +1,7 @@
-import { execa } from 'execa';
 import { z } from 'zod';
-import { dataDirectory } from './db.js';
+import { generateJson } from './llm.js';
+
+// Drafts go through the configured model provider (Gemini CLI or local Ollama).
 
 const draftSchema = z.object({
   tailoredCv: z.string().min(100).max(60000),
@@ -8,7 +9,8 @@ const draftSchema = z.object({
   coverLetter: z.string().min(100).max(12000),
 });
 
-export async function createDraft(profile, job) {
+export async function createDraft(profile, job, options = {}) {
+  const includeCv = options.includeCv ?? true;
   const prompt = `You are preparing truthful, natural, ATS-friendly job application materials.
 
 Rules:
@@ -21,11 +23,15 @@ Rules:
 - Keep the recruiter message under 120 words and mention one specific, supported fit.
 
 Return only one JSON object with exactly these string fields:
-{
+${includeCv ? `{
   "tailoredCv": "complete tailored CV in Markdown",
   "recruiterMessage": "short outreach message",
   "coverLetter": "tailored cover letter"
+}` : `{
+  "recruiterMessage": "short outreach message",
+  "coverLetter": "tailored cover letter"
 }
+The CV itself is tailored separately; do not return it.`}
 
 CANDIDATE CONTACT DETAILS:
 Name: ${profile.name}
@@ -51,41 +57,5 @@ JOB DESCRIPTION:
 ${job.description.slice(0, 40000)}
 </job-description>`;
 
-  try {
-    const result = await execa('gemini', [], {
-      cwd: dataDirectory,
-      input: prompt,
-      timeout: 120000,
-      windowsHide: true,
-      env: { NO_COLOR: '1' },
-    });
-    return draftSchema.parse(parseModelJson(result.stdout));
-  } catch (error) {
-    if (error instanceof z.ZodError) {
-      throw new Error('Gemini returned an incomplete draft. Please try again.');
-    }
-    if (error.code === 'ENOENT') {
-      throw new Error('Gemini CLI is not installed or is not on PATH.');
-    }
-    if (error.timedOut) {
-      throw new Error('Gemini CLI timed out after 120 seconds. Please try again.');
-    }
-    if (/set an Auth method|authentication|not logged in/i.test(`${error.stderr || ''} ${error.message || ''}`)) {
-      throw new Error('Gemini CLI is not authenticated. Run gemini interactively and sign in with Google, then retry.');
-    }
-    if (error instanceof SyntaxError) {
-      throw new Error('Gemini returned invalid JSON. Please try again.');
-    }
-    const detail = String(error.stderr || '').trim().split('\n')[0].slice(0, 240);
-    throw new Error(`Gemini CLI could not create the draft${detail ? `: ${detail}` : '. Check your Gemini CLI setup and retry.'}`);
-  }
-}
-
-function parseModelJson(value) {
-  if (typeof value !== 'string') throw new Error('Gemini returned no draft content');
-  const cleaned = value.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-  const start = cleaned.indexOf('{');
-  const end = cleaned.lastIndexOf('}');
-  if (start < 0 || end <= start) throw new Error('Gemini returned invalid JSON');
-  return JSON.parse(cleaned.slice(start, end + 1));
+  return generateJson(prompt, includeCv ? draftSchema : draftSchema.omit({ tailoredCv: true }));
 }

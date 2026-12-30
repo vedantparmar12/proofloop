@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { dataDirectory } from './db.js';
+import { CHALLENGE_SELECTORS as CAPTCHA_SELECTORS, classifyChallenge } from './challenge.js';
 
 let contextPromise;
 const sessions = new Map();
@@ -38,17 +39,28 @@ async function fillApplication(application, profile, pdfPath, options) {
     return { ...result, paused: 'different-site' };
   }
 
-  const blockers = page.locator([
-    'input[type="password"]',
-    'input[autocomplete="one-time-code"]',
-    'iframe[src*="recaptcha"]',
-    'iframe[src*="hcaptcha"]',
-    'iframe[src*="challenges.cloudflare.com"]',
-    '.g-recaptcha', '.h-captcha', '.cf-turnstile',
-    '#challenge-running', '#challenge-stage',
-  ].join(','));
-  for (let index = 0; index < await blockers.count(); index += 1) {
-    if (await blockers.nth(index).isVisible()) return { ...result, paused: 'login-or-captcha' };
+  const blocked = await waitOutChallenge(page, options);
+  if (blocked) return { ...result, ...blocked };
+
+  // A sign-in page: use the saved login for this exact site, once per tab.
+  if (await firstVisible(page, ['input[type="password"]'])) {
+    const credential = options.credentialFor?.(page.url());
+    if (!credential) return { ...result, paused: 'login' };
+    if (session.loginTried) return { ...result, paused: 'login-failed' };
+    // Never use a saved login on a form that creates an account; that is the person's step.
+    if (await looksLikeSignUp(page)) return { ...result, paused: 'login' };
+    session.loginTried = true;
+    const outcome = await signIn(page, credential);
+    if (outcome !== 'ok') return { ...result, paused: outcome };
+    if (new URL(page.url()).origin !== session.origin) return { ...result, paused: 'different-site' };
+    const afterSignIn = await waitOutChallenge(page, options);
+    if (afterSignIn) return { ...result, ...afterSignIn };
+    if (await firstVisible(page, ['input[type="password"]'])) return { ...result, paused: 'login-failed' };
+    result.signedIn = true;
+    // Sites often land on an account page after sign-in; go back to the posting.
+    if (page.url() !== url.href) await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    const onPosting = await waitOutChallenge(page, options);
+    if (onPosting) return { ...result, ...onPosting };
   }
 
   // A resume input anchors contact fields to an application, not a newsletter or login form.
@@ -96,7 +108,59 @@ async function fillApplication(application, profile, pdfPath, options) {
     await field.setInputFiles(pdfPath, { timeout: 5000 });
     result.cvAttached = true;
   }
+  // Note the remaining empty questions so saved answers can be suggested.
+  session.questions = await collectQuestions(form).catch(() => []);
   return result;
+}
+
+const CONTACT_NAMES = /^(name|full_?name|first_?name|last_?name|email|e-?mail|phone|tel|location|city|cover_?letter|resume|cv)$/i;
+
+async function collectQuestions(form) {
+  return form.evaluate((element, contactPattern) => {
+    const contact = new RegExp(contactPattern, 'i');
+    const questions = [];
+    let next = 0;
+    for (const field of element.querySelectorAll('input, textarea, select')) {
+      const type = (field.getAttribute('type') || field.tagName).toLowerCase();
+      if (['hidden', 'file', 'password', 'submit', 'button', 'checkbox', 'radio', 'image', 'reset'].includes(type)) continue;
+      if (field.disabled || field.readOnly || field.offsetParent === null) continue;
+      if (field.value && field.tagName !== 'SELECT') continue;
+      if (field.tagName === 'SELECT' && field.selectedIndex > 0) continue;
+      if (contact.test(field.name || '') || contact.test(field.id || '')) continue;
+      const labels = [...(field.labels || [])].map((label) => label.textContent).join(' ');
+      const label = (labels || field.getAttribute('aria-label') || field.getAttribute('placeholder') || field.name || '').replace(/\s+/g, ' ').trim();
+      if (!label) continue;
+      const ref = String(next += 1);
+      field.setAttribute('data-proofloop-field', ref);
+      questions.push({
+        ref, label: label.slice(0, 300), type: field.tagName === 'SELECT' ? 'select' : type,
+        options: field.tagName === 'SELECT' ? [...field.options].slice(1).map((option) => option.textContent.trim()) : undefined,
+      });
+    }
+    return questions;
+  }, CONTACT_NAMES.source);
+}
+
+export function getQuestions(applicationId) {
+  return sessions.get(applicationId)?.questions || [];
+}
+
+/** Fills one question the person confirmed, only if it is still empty. */
+export async function fillAnswer(applicationId, ref, value) {
+  const session = sessions.get(applicationId);
+  if (!session || session.page.isClosed()) throw Object.assign(new Error('The Chrome tab for this application is closed. Select Assisted apply again.'), { status: 409 });
+  const field = session.page.locator(`[data-proofloop-field="${String(ref).replace(/[^0-9]/g, '')}"]`);
+  if (!await field.count()) throw Object.assign(new Error('That field is no longer on the page. The form may have changed.'), { status: 409 });
+  const tag = await field.evaluate((element) => element.tagName);
+  if (tag === 'SELECT') {
+    await field.selectOption({ label: value });
+  } else {
+    if (await field.inputValue()) throw Object.assign(new Error('That field already has a value, so it was left as it is.'), { status: 409 });
+    await field.fill(value);
+  }
+  await session.page.bringToFront().catch(() => {});
+  session.questions = (session.questions || []).filter((question) => question.ref !== String(ref));
+  return { filled: true };
 }
 
 export async function closeAssistedBrowser() {
@@ -110,9 +174,18 @@ export async function closeAssistedBrowser() {
 async function getBrowserContext(options) {
   if (!contextPromise) {
     contextPromise = chromium.launchPersistentContext(path.join(dataDirectory, 'chromium-profile'), {
-      channel: 'chrome',
+      channel: process.env.PROOFLOOP_BROWSER_CHANNEL || 'chrome',
       headless: options.headless ?? false,
       viewport: null,
+    }).catch((error) => {
+      // A crash can leave the profile locked, or another ProofLoop may be using it.
+      if (/ProcessSingleton|SingletonLock|profile.*in use|user data directory is already in use/i.test(error.message)) {
+        throw new Error('The assisted Chrome profile is already in use. Close any Chrome window ProofLoop opened (or another running ProofLoop), then try again.');
+      }
+      if (/is not found at|Executable doesn't exist|distribution 'chrome' is not found/i.test(error.message)) {
+        throw new Error('Google Chrome is not installed. Install it, or set PROOFLOOP_BROWSER_CHANNEL=chromium after installing Playwright Chromium.');
+      }
+      throw error;
     });
     contextPromise.then((context) => {
       context.setDefaultTimeout(5000);
@@ -123,6 +196,94 @@ async function getBrowserContext(options) {
     }).catch(() => { contextPromise = undefined; });
   }
   return contextPromise;
+}
+
+// CAPTCHAs, bot checks and one-time codes always wait for the person.
+const CODE_SELECTORS = ['input[autocomplete="one-time-code"]', 'input[name*="otp" i]', 'input[name*="verification_code" i]'];
+
+async function detectChallenge(page) {
+  if (await firstVisible(page, CAPTCHA_SELECTORS)) {
+    const html = await page.content().catch(() => '');
+    return classifyChallenge({ html, title: await page.title().catch(() => '') }) || { kind: 'generic', label: 'CAPTCHA' };
+  }
+  const title = await page.title().catch(() => '');
+  const byTitle = classifyChallenge({ title });
+  if (byTitle) return byTitle;
+  if (await firstVisible(page, CODE_SELECTORS)) return { kind: 'code', label: 'sign-in code' };
+  return null;
+}
+
+/**
+ * If a CAPTCHA, bot check or sign-in code is showing, bring the tab forward
+ * and wait (up to waitForHumanMs) for the person to deal with it. Returns
+ * null once it is gone, or a pause result if it is still there.
+ */
+async function waitOutChallenge(page, options) {
+  let challenge = await detectChallenge(page);
+  if (!challenge) return null;
+  const waitMs = options.waitForHumanMs ?? 0;
+  if (waitMs > 0) {
+    await page.bringToFront().catch(() => {});
+    options.onChallenge?.(challenge);
+    const deadline = Date.now() + waitMs;
+    while (challenge && Date.now() < deadline) {
+      await page.waitForTimeout(options.pollMs ?? 2000);
+      if (page.isClosed()) return { paused: 'captcha', challenge: challenge.kind };
+      challenge = await detectChallenge(page);
+    }
+    if (!challenge) {
+      await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
+      return null;
+    }
+  }
+  return { paused: challenge.kind === 'code' ? 'two-factor' : 'captcha', challenge: challenge.kind };
+}
+
+async function firstVisible(page, selectors) {
+  const found = page.locator(selectors.join(','));
+  for (let index = 0; index < await found.count(); index += 1) {
+    if (await found.nth(index).isVisible()) return found.nth(index);
+  }
+  return null;
+}
+
+async function looksLikeSignUp(page) {
+  const passwords = page.locator('input[type="password"]');
+  let visible = 0;
+  for (let index = 0; index < await passwords.count(); index += 1) if (await passwords.nth(index).isVisible()) visible += 1;
+  if (visible > 1) return true;
+  const field = await firstVisible(page, ['input[type="password"]']);
+  if ((await field.getAttribute('autocomplete') || '').toLowerCase() === 'new-password') return true;
+  const form = field.locator('xpath=ancestor::form[1]');
+  const text = await (await form.count() ? form : page.locator('body')).innerText().catch(() => '');
+  return /create (an |your )?account|sign up|register|confirm password|re-?enter password/i.test(text)
+    && !/forgot (your )?password|sign in|log in/i.test(text);
+}
+
+async function signIn(page, credential) {
+  const password = await firstVisible(page, ['input[type="password"]']);
+  const form = password.locator('xpath=ancestor::form[1]');
+  const scope = await form.count() ? form : page.locator('body');
+  const users = scope.locator([
+    'input[autocomplete="username" i]', 'input[autocomplete="email" i]', 'input[type="email"]',
+    'input[name*="user" i]', 'input[name*="email" i]', 'input[name*="login" i]', 'input[id*="user" i]', 'input[id*="email" i]',
+  ].join(','));
+  let user = null;
+  for (let index = 0; index < await users.count(); index += 1) {
+    const field = users.nth(index);
+    if (await field.isVisible() && await field.isEditable()) { user = field; break; }
+  }
+  if (user && !await user.inputValue()) await user.fill(credential.username);
+  await password.fill(credential.password);
+  const submit = scope.locator('button[type="submit"], input[type="submit"], button:not([type])');
+  let clicked = false;
+  for (let index = 0; index < await submit.count() && !clicked; index += 1) {
+    if (await submit.nth(index).isVisible()) { await submit.nth(index).click(); clicked = true; }
+  }
+  if (!clicked) await password.press('Enter');
+  await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
+  await page.waitForTimeout(1500);
+  return 'ok';
 }
 
 async function fillEmpty(form, selectors, value) {

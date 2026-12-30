@@ -26,7 +26,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS sources (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    type TEXT NOT NULL CHECK (type IN ('greenhouse', 'lever')),
+    type TEXT NOT NULL CHECK (type IN ('greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters', 'workday', 'careers')),
     slug TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -72,6 +72,74 @@ try {
   if (!applicationColumns.some((column) => column.name === 'ats_check')) {
     db.exec("ALTER TABLE applications ADD COLUMN ats_check TEXT NOT NULL DEFAULT ''");
   }
+  // Older databases allowed fewer source types; rebuild that CHECK.
+  const sourceSchema = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sources'").get()?.sql || '';
+  if (!sourceSchema.includes("'careers'")) {
+    db.exec(`
+      CREATE TABLE sources_migrated (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT NOT NULL CHECK (type IN ('greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters', 'workday', 'careers')),
+        slug TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(type, slug)
+      );
+      INSERT INTO sources_migrated (id, type, slug, active, created_at) SELECT id, type, slug, active, created_at FROM sources;
+      DROP TABLE sources;
+      ALTER TABLE sources_migrated RENAME TO sources;
+    `);
+  }
+  // Which base resume an application used, and its quality check.
+  for (const [name, sql] of [
+    ['resume_version', "ALTER TABLE applications ADD COLUMN resume_version TEXT NOT NULL DEFAULT ''"],
+    ['quality_check', "ALTER TABLE applications ADD COLUMN quality_check TEXT NOT NULL DEFAULT ''"],
+  ]) if (!applicationColumns.some((column) => column.name === name)) db.exec(sql);
+  const jobColumns = db.prepare('PRAGMA table_info(jobs)').all();
+  if (!jobColumns.some((column) => column.name === 'heuristic_score')) db.exec('ALTER TABLE jobs ADD COLUMN heuristic_score INTEGER');
+  if (!jobColumns.some((column) => column.name === 'semantic_score')) db.exec('ALTER TABLE jobs ADD COLUMN semantic_score INTEGER');
+  // LaTeX resumes: the tailored .tex lives in tailored_cv and the project ZIP on disk.
+  if (!applicationColumns.some((column) => column.name === 'cv_format')) {
+    db.exec("ALTER TABLE applications ADD COLUMN cv_format TEXT NOT NULL DEFAULT 'markdown'");
+  }
+  if (!applicationColumns.some((column) => column.name === 'latex_zip_path')) {
+    db.exec("ALTER TABLE applications ADD COLUMN latex_zip_path TEXT NOT NULL DEFAULT ''");
+  }
+  if (!applicationColumns.some((column) => column.name === 'latex_report')) {
+    db.exec("ALTER TABLE applications ADD COLUMN latex_report TEXT NOT NULL DEFAULT ''");
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS failures (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      stage TEXT NOT NULL CHECK (stage IN ('scan', 'discover', 'prepare', 'assist', 'login')),
+      target TEXT NOT NULL,
+      url TEXT NOT NULL DEFAULT '',
+      job_id INTEGER REFERENCES jobs(id) ON DELETE CASCADE,
+      application_id INTEGER REFERENCES applications(id) ON DELETE CASCADE,
+      reason TEXT NOT NULL,
+      occurred_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      resolved_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS failures_open ON failures(resolved_at);
+    CREATE TABLE IF NOT EXISTS http_cache (
+      url TEXT PRIMARY KEY,
+      entry TEXT NOT NULL,
+      stored_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    );
+    CREATE TABLE IF NOT EXISTS research_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      goal TEXT NOT NULL,
+      job_id INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+      result TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    );
+    CREATE TABLE IF NOT EXISTS resume_project (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      main_file TEXT NOT NULL,
+      original_name TEXT NOT NULL DEFAULT '',
+      zip BLOB NOT NULL,
+      uploaded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    );
+  `);
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS application_events (
@@ -189,14 +257,19 @@ export function addSource(type, slug) {
   return db.prepare('SELECT * FROM sources WHERE id = ?').get(result.lastInsertRowid);
 }
 
+/** Adds a source unless it is already there; returns whether it was new. */
+export function addSourceIfNew(type, slug) {
+  return db.prepare('INSERT OR IGNORE INTO sources (type, slug) VALUES (?, ?)').run(type, slug).changes > 0;
+}
+
 export function removeSource(id) {
   db.prepare('DELETE FROM sources WHERE id = ?').run(id);
 }
 
 export function upsertJob(job, match) {
   db.prepare(`
-    INSERT INTO jobs (source, source_job_id, company, title, location, url, description, posted_at, match_score, matched_terms)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO jobs (source, source_job_id, company, title, location, url, description, posted_at, match_score, matched_terms, heuristic_score)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(source, source_job_id) DO UPDATE SET
       company = excluded.company,
       title = excluded.title,
@@ -205,6 +278,8 @@ export function upsertJob(job, match) {
       description = excluded.description,
       posted_at = excluded.posted_at,
       match_score = excluded.match_score,
+      heuristic_score = excluded.match_score,
+      semantic_score = NULL,
       matched_terms = excluded.matched_terms
   `).run(
     job.source,
@@ -217,6 +292,7 @@ export function upsertJob(job, match) {
     job.postedAt,
     match.score,
     JSON.stringify(match.matchedTerms),
+    match.score,
   );
 }
 
@@ -238,10 +314,11 @@ export function setJobStatus(id, status) {
   db.prepare('UPDATE jobs SET status = ? WHERE id = ?').run(status, id);
 }
 
-export function createApplication(jobId, draft, pdfPath, atsCheck = null) {
+export function createApplication(jobId, draft, pdfPath, atsCheck = null, latex = null) {
   const result = db.prepare(`
-    INSERT INTO applications (job_id, tailored_cv, recruiter_message, cover_letter, pdf_path, ats_check)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO applications (job_id, tailored_cv, recruiter_message, cover_letter, pdf_path, ats_check,
+      cv_format, latex_zip_path, latex_report)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     jobId,
     draft.tailoredCv,
@@ -249,6 +326,9 @@ export function createApplication(jobId, draft, pdfPath, atsCheck = null) {
     draft.coverLetter,
     pdfPath,
     atsCheck ? JSON.stringify(atsCheck) : '',
+    latex ? 'latex' : 'markdown',
+    latex?.zipPath || '',
+    latex?.report ? JSON.stringify(latex.report) : '',
   );
   return getApplication(result.lastInsertRowid);
 }
@@ -287,10 +367,11 @@ export function listApplications() {
   `).all();
 }
 
-export function updateDraft(id, draft, pdfPath, atsCheck = null) {
+export function updateDraft(id, draft, pdfPath, atsCheck = null, latexReport = null) {
   db.prepare(`
     UPDATE applications SET tailored_cv = ?, recruiter_message = ?, cover_letter = ?,
-      pdf_path = ?, ats_check = COALESCE(?, ats_check), updated_at = CURRENT_TIMESTAMP
+      pdf_path = ?, ats_check = COALESCE(?, ats_check), latex_report = COALESCE(?, latex_report),
+      updated_at = CURRENT_TIMESTAMP
     WHERE id = ? AND status = 'draft'
   `).run(
     draft.tailoredCv,
@@ -298,6 +379,7 @@ export function updateDraft(id, draft, pdfPath, atsCheck = null) {
     draft.coverLetter,
     pdfPath,
     atsCheck ? JSON.stringify(atsCheck) : null,
+    latexReport ? JSON.stringify(latexReport) : null,
     id,
   );
   return getApplication(id);
@@ -400,4 +482,110 @@ export function getApplicationMetrics() {
 
 function mapJob(job) {
   return { ...job, matched_terms: JSON.parse(job.matched_terms) };
+}
+
+export function getResumeProject() {
+  return db.prepare('SELECT * FROM resume_project WHERE id = 1').get() || null;
+}
+
+export function saveResumeProject(mainFile, originalName, zip) {
+  db.prepare(`
+    INSERT INTO resume_project (id, main_file, original_name, zip) VALUES (1, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET main_file = excluded.main_file, original_name = excluded.original_name,
+      zip = excluded.zip, uploaded_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  `).run(mainFile, originalName, zip);
+  return getResumeProject();
+}
+
+export function clearResumeProject() {
+  db.prepare('DELETE FROM resume_project WHERE id = 1').run();
+}
+
+export function saveResearch(goal, jobId, result) {
+  const row = db.prepare('INSERT INTO research_runs (goal, job_id, result) VALUES (?, ?, ?)').run(goal, jobId, JSON.stringify(result));
+  return getResearch(row.lastInsertRowid);
+}
+
+export function getResearch(id) {
+  const row = db.prepare('SELECT * FROM research_runs WHERE id = ?').get(id);
+  return row ? { ...row, result: JSON.parse(row.result) } : null;
+}
+
+export function listResearch(limit = 20) {
+  return db.prepare('SELECT * FROM research_runs ORDER BY id DESC LIMIT ?').all(limit).map((row) => ({ ...row, result: JSON.parse(row.result) }));
+}
+
+// Failed links and steps, kept until resolved so the tracker can offer a manual path.
+export function recordFailure({ stage, target, url = '', jobId = null, applicationId = null, reason }) {
+  // Keep one open row per thing that failed; a repeat refreshes its reason and time.
+  const open = db.prepare(`SELECT id FROM failures WHERE resolved_at IS NULL AND stage = ? AND target = ?
+    AND IFNULL(job_id, 0) = IFNULL(?, 0) AND IFNULL(application_id, 0) = IFNULL(?, 0)`).get(stage, target, jobId, applicationId);
+  if (open) {
+    db.prepare("UPDATE failures SET reason = ?, url = ?, occurred_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").run(String(reason).slice(0, 1000), url, open.id);
+    return open.id;
+  }
+  return db.prepare('INSERT INTO failures (stage, target, url, job_id, application_id, reason) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(stage, target, url, jobId, applicationId, String(reason).slice(0, 1000)).lastInsertRowid;
+}
+
+export function listFailures({ open = true, limit = 200 } = {}) {
+  return db.prepare(`
+    SELECT failures.*, jobs.title, jobs.company, applications.status AS application_status
+    FROM failures
+    LEFT JOIN applications ON applications.id = failures.application_id
+    LEFT JOIN jobs ON jobs.id = COALESCE(failures.job_id, applications.job_id)
+    WHERE ${open ? 'failures.resolved_at IS NULL' : '1 = 1'}
+    ORDER BY failures.occurred_at DESC LIMIT ?
+  `).all(limit);
+}
+
+export function resolveFailures({ id = null, stage = null, target = null, jobId = null, applicationId = null }) {
+  const clauses = ['resolved_at IS NULL'];
+  const values = [];
+  if (id) { clauses.push('id = ?'); values.push(id); }
+  if (stage) { clauses.push('stage = ?'); values.push(stage); }
+  if (target) { clauses.push('target = ?'); values.push(target); }
+  if (jobId) { clauses.push('job_id = ?'); values.push(jobId); }
+  if (applicationId) { clauses.push('application_id = ?'); values.push(applicationId); }
+  if (values.length === 0) return 0;
+  return db.prepare(`UPDATE failures SET resolved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE ${clauses.join(' AND ')}`).run(...values).changes;
+}
+
+/** Conditional-request cache (ETag / Last-Modified) that survives restarts. */
+export const httpCacheStore = {
+  get(url) {
+    const row = db.prepare('SELECT entry FROM http_cache WHERE url = ?').get(url);
+    try { return row ? JSON.parse(row.entry) : null; } catch { return null; }
+  },
+  set(url, entry) {
+    db.prepare(`INSERT INTO http_cache (url, entry) VALUES (?, ?)
+      ON CONFLICT(url) DO UPDATE SET entry = excluded.entry, stored_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`).run(url, JSON.stringify(entry));
+    // Keep the cache small: drop entries older than two weeks.
+    db.prepare("DELETE FROM http_cache WHERE stored_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-14 days')").run();
+  },
+};
+
+export function setApplicationExtras(id, { resumeVersion, qualityCheck } = {}) {
+  if (resumeVersion !== undefined) db.prepare('UPDATE applications SET resume_version = ? WHERE id = ?').run(resumeVersion, id);
+  if (qualityCheck !== undefined) db.prepare('UPDATE applications SET quality_check = ? WHERE id = ?').run(JSON.stringify(qualityCheck), id);
+}
+
+/** Submitted applications with what the analytics group by, plus their outcome events. */
+export function submittedForAnalytics() {
+  const rows = db.prepare(`
+    SELECT applications.id, applications.cv_format, applications.resume_version, jobs.source, jobs.match_score
+    FROM applications JOIN jobs ON jobs.id = applications.job_id
+    WHERE applications.status = 'submitted'
+  `).all();
+  const events = db.prepare("SELECT application_id, kind FROM application_events WHERE kind LIKE 'outcome%' ORDER BY id").all();
+  const byApplication = new Map();
+  for (const event of events) {
+    if (!byApplication.has(event.application_id)) byApplication.set(event.application_id, []);
+    byApplication.get(event.application_id).push(event.kind);
+  }
+  return rows.map((row) => ({ ...row, outcomes: byApplication.get(row.id) || [] }));
+}
+
+export function setJobScores(id, { heuristic, semantic, match }) {
+  db.prepare('UPDATE jobs SET heuristic_score = ?, semantic_score = ?, match_score = ? WHERE id = ?').run(heuristic, semantic, match, id);
 }

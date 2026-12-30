@@ -424,7 +424,7 @@ test('profile preserves saved values and keeps multipart CV upload outside the p
   const fixture = state();
   const html = renderView('profile', fixture);
   const forms = html.match(/<form\b[^>]*>[\s\S]*?<\/form>/g) || [];
-  assert.equal(forms.length, 3);
+  assert.equal(forms.length, 7);
   for (const form of forms) assert.equal((form.match(/<form\b/g) || []).length, 1, 'Forms must not be nested');
   const profileForm = forms.find((form) => form.includes('id="profile-form"'));
   const uploadForm = forms.find((form) => form.includes('id="cv-file"'));
@@ -671,6 +671,10 @@ test('assisted apply pauses explain the required manual action without claiming 
     ['login-or-captcha', [/Paused\./, /Handle login or CAPTCHA yourself/, /select Assisted apply again/]],
     ['manual-form', [/Open the application form in Chrome/, /select Assisted apply again/, /Unrecognized forms require manual completion/]],
     ['different-site', [/tab moved to another site/, /Complete that portal manually/, /no information was filled/]],
+    ['captcha', [/CAPTCHA or bot check/, /Solve it in the Chrome tab/, /Tracker/]],
+    ['login', [/sign-in page/, /save a login/]],
+    ['login-failed', [/saved login did not work/]],
+    ['two-factor', [/sign-in code/]],
   ]) {
     const html = renderAssist({ paused, filledFields: 9, cvAttached: true });
     for (const message of messages) assert.match(html, message);
