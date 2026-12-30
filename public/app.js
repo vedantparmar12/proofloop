@@ -70,6 +70,12 @@ document.body.addEventListener('htmx:responseError', (event) => {
 document.body.addEventListener('htmx:sendError', () => toast('Cannot reach ProofLoop. Check that the local server is running.', true));
 
 document.body.addEventListener('click', (event) => {
+  const copy = event.target.closest('[data-copy]');
+  if (copy) {
+    const field = document.querySelector(copy.dataset.copy);
+    if (field) navigator.clipboard.writeText(field.value).then(() => toast('Copied'), () => { field.select(); toast('Press Ctrl+C to copy', true); });
+    return;
+  }
   if (event.target.closest('[data-action="close-dialog"]') || event.target === dialog) dialog.close();
 });
 

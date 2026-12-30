@@ -168,6 +168,12 @@ Run a local [SearXNG](https://docs.searxng.org) with its JSON format enabled and
 - The same role listed by two boards is flagged, and a second application for it is refused.
 - **Prepare top 5** drafts your best open matches. **Approve ticked** approves drafts you ticked as reviewed. **Open approved in turn** runs assisted apply one application at a time and stops at any login, CAPTCHA or unrecognised form so you can handle it, then **Continue queue**. Final submission stays yours.
 
+### Wider discovery, saved logins and the tracker
+
+- **Discover career sites** (Profile & sources): paste company websites, one per line. ProofLoop reads each site politely (robots.txt, a pause between requests, a few pages per company), finds its job platform, including **Workday**, or reads schema.org job listings from its careers page, and adds everything as sources. With web search set up, enter a role to find company boards on each platform.
+- **Saved logins** (Profile & sources): create a vault with a passphrase, then save logins per site. They are encrypted on your computer. Assisted apply signs in only on that exact site over https, tries once, and still stops for CAPTCHAs and codes. LinkedIn and Indeed forbid automated sign-in, so don't save logins for them.
+- **Tracker**: every job found and its stage, plus every failed or paused link with the reason. **Fill manually** opens a kit with the link, your details, the cover letter and the tailored CV, ready to copy or upload.
+
 See [docs/PLAN.md](docs/PLAN.md) for the design, edge cases, and what is deliberately not automated.
 
 ## Dashboard guide
@@ -237,6 +243,9 @@ Run these commands from the project root **while the local server is running**. 
 | `bun run cli approve-many <application-id> [...]` | Approve several reviewed drafts as last saved. |
 | `bun run cli assist-queue [application-id ...]` | Open approved applications in Chrome one at a time; stops at logins, CAPTCHAs and unknown forms. |
 | `bun run cli research "<goal>" [job-id]` | Run the research agent and print findings, plan and sources. |
+| `bun run cli discover <company-site> [...]` | Find job platforms and listings on company sites and add them as sources. |
+| `bun run cli find-boards "<role>" [location]` | Search job platforms for company boards hiring for a role. |
+| `bun run cli failures` | List failed or paused links with reasons. |
 
 CLI commands are direct API actions and do not display the dashboard's confirmation dialogs. Approve only reviewed materials, obtain permission before sharing documents, and never mark submitted before verifying the actual portal submission. Unlike dashboard approval, CLI approval uses the draft already saved on the server. Outcomes can be recorded only after confirmed submission, are never inferred, and do not contact the employer.
 
@@ -266,6 +275,7 @@ PROOFLOOP_URL=http://127.0.0.1:3000
 | `SEARXNG_URL` / `SEARCH_PROVIDER` / `OLLAMA_API_KEY` | Research | Web search backend; research is off until one is set. |
 | `SCAN_INTERVAL_MINUTES` | Discovery | Timed scans of connected boards; off by default, minimum 30. |
 | `ASSIST_HOST_DELAY_MS` | Assisted apply queue | Wait between two portals on the same host; default 15000. |
+| `PROOFLOOP_VAULT_PASSPHRASE` | Saved logins | Optional: unlock the vault at start. Safer to unlock in the dashboard instead. |
 | `JOBSPY_PYTHON` | Discovery | Optional absolute path to a Python executable with JobSpy installed; defaults to the isolated environment under `DATA_DIRECTORY/jobspy-venv`. |
 
 The server binds to `127.0.0.1`. Start commands from the project root. If you move `DATA_DIRECTORY`, exclude the new location from Git before storing personal data there.
@@ -324,6 +334,8 @@ proofloop/
 │   ├── zip.js                Safe ZIP reading and writing for Overleaf projects
 │   ├── research.js           Read-only research agent with cited findings
 │   ├── queue.js              Duplicate checks, batch prepare, assisted-apply queue
+│   ├── discovery.js          Polite career-site discovery, schema.org jobs, robots.txt
+│   ├── vault.js              Encrypted saved logins (scrypt + AES-256-GCM)
 │   ├── documents.js          CV text extraction, PDF generation, and ATS checks
 │   ├── assistedApply.js      Visible Chrome sessions and conservative prefill
 │   └── cli.js                Local API command-line client
@@ -356,7 +368,7 @@ The HTMX dashboard receives HTML fragments from Express; the CLI uses the same s
 
 ## Current boundaries
 
-- Discovery supports **public Greenhouse, Lever, Ashby, Workable and SmartRecruiters company boards** and optional **LinkedIn/Indeed search via JobSpy**. Naukri and other JobSpy providers are not enabled; no platform-specific application submission is implemented.
+- Discovery supports **public Greenhouse, Lever, Ashby, Workable, SmartRecruiters and Workday boards**, **career pages with schema.org job data**, and optional **LinkedIn/Indeed search via JobSpy**. Naukri and other JobSpy providers are not enabled; no platform-specific application submission is implemented.
 - Scans are manual unless `SCAN_INTERVAL_MINUTES` is set, and then run only while the app is open. There is no mass application sending, email automation, or WhatsApp integration.
 - There is no CAPTCHA solving, stealth browser behavior, automated screening, or final portal submission.
 - Outcomes are user-recorded only. There is no email or portal-reply sync, outcome inference, employer contact, or follow-up sending; the 10-day flag is a local reminder.

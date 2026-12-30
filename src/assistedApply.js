@@ -38,17 +38,24 @@ async function fillApplication(application, profile, pdfPath, options) {
     return { ...result, paused: 'different-site' };
   }
 
-  const blockers = page.locator([
-    'input[type="password"]',
-    'input[autocomplete="one-time-code"]',
-    'iframe[src*="recaptcha"]',
-    'iframe[src*="hcaptcha"]',
-    'iframe[src*="challenges.cloudflare.com"]',
-    '.g-recaptcha', '.h-captcha', '.cf-turnstile',
-    '#challenge-running', '#challenge-stage',
-  ].join(','));
-  for (let index = 0; index < await blockers.count(); index += 1) {
-    if (await blockers.nth(index).isVisible()) return { ...result, paused: 'login-or-captcha' };
+  const challenge = await firstVisible(page, CHALLENGE_SELECTORS);
+  if (challenge) return { ...result, paused: 'login-or-captcha' };
+
+  // A sign-in page: use the saved login for this exact site, once per tab.
+  if (await firstVisible(page, ['input[type="password"]'])) {
+    const credential = options.credentialFor?.(page.url());
+    if (!credential) return { ...result, paused: 'login-or-captcha' };
+    if (session.loginTried) return { ...result, paused: 'login-failed' };
+    session.loginTried = true;
+    const outcome = await signIn(page, credential);
+    if (outcome !== 'ok') return { ...result, paused: outcome };
+    if (new URL(page.url()).origin !== session.origin) return { ...result, paused: 'different-site' };
+    if (await firstVisible(page, CHALLENGE_SELECTORS)) return { ...result, paused: 'login-or-captcha' };
+    if (await firstVisible(page, ['input[type="password"]'])) return { ...result, paused: 'login-failed' };
+    result.signedIn = true;
+    // Sites often land on an account page after sign-in; go back to the posting.
+    if (page.url() !== url.href) await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    if (await firstVisible(page, CHALLENGE_SELECTORS)) return { ...result, paused: 'login-or-captcha' };
   }
 
   // A resume input anchors contact fields to an application, not a newsletter or login form.
@@ -123,6 +130,50 @@ async function getBrowserContext(options) {
     }).catch(() => { contextPromise = undefined; });
   }
   return contextPromise;
+}
+
+// CAPTCHAs, bot checks and one-time codes always wait for the person.
+const CHALLENGE_SELECTORS = [
+  'input[autocomplete="one-time-code"]',
+  'iframe[src*="recaptcha"]',
+  'iframe[src*="hcaptcha"]',
+  'iframe[src*="challenges.cloudflare.com"]',
+  '.g-recaptcha', '.h-captcha', '.cf-turnstile',
+  '#challenge-running', '#challenge-stage',
+];
+
+async function firstVisible(page, selectors) {
+  const found = page.locator(selectors.join(','));
+  for (let index = 0; index < await found.count(); index += 1) {
+    if (await found.nth(index).isVisible()) return found.nth(index);
+  }
+  return null;
+}
+
+async function signIn(page, credential) {
+  const password = await firstVisible(page, ['input[type="password"]']);
+  const form = password.locator('xpath=ancestor::form[1]');
+  const scope = await form.count() ? form : page.locator('body');
+  const users = scope.locator([
+    'input[autocomplete="username" i]', 'input[autocomplete="email" i]', 'input[type="email"]',
+    'input[name*="user" i]', 'input[name*="email" i]', 'input[name*="login" i]', 'input[id*="user" i]', 'input[id*="email" i]',
+  ].join(','));
+  let user = null;
+  for (let index = 0; index < await users.count(); index += 1) {
+    const field = users.nth(index);
+    if (await field.isVisible() && await field.isEditable()) { user = field; break; }
+  }
+  if (user && !await user.inputValue()) await user.fill(credential.username);
+  await password.fill(credential.password);
+  const submit = scope.locator('button[type="submit"], input[type="submit"], button:not([type])');
+  let clicked = false;
+  for (let index = 0; index < await submit.count() && !clicked; index += 1) {
+    if (await submit.nth(index).isVisible()) { await submit.nth(index).click(); clicked = true; }
+  }
+  if (!clicked) await password.press('Enter');
+  await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
+  await page.waitForTimeout(1500);
+  return 'ok';
 }
 
 async function fillEmpty(form, selectors, value) {

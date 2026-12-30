@@ -26,7 +26,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS sources (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    type TEXT NOT NULL CHECK (type IN ('greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters')),
+    type TEXT NOT NULL CHECK (type IN ('greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters', 'workday', 'careers')),
     slug TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -72,13 +72,13 @@ try {
   if (!applicationColumns.some((column) => column.name === 'ats_check')) {
     db.exec("ALTER TABLE applications ADD COLUMN ats_check TEXT NOT NULL DEFAULT ''");
   }
-  // Older databases only allowed Greenhouse and Lever sources; rebuild that CHECK.
+  // Older databases allowed fewer source types; rebuild that CHECK.
   const sourceSchema = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sources'").get()?.sql || '';
-  if (!sourceSchema.includes("'ashby'")) {
+  if (!sourceSchema.includes("'careers'")) {
     db.exec(`
       CREATE TABLE sources_migrated (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        type TEXT NOT NULL CHECK (type IN ('greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters')),
+        type TEXT NOT NULL CHECK (type IN ('greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters', 'workday', 'careers')),
         slug TEXT NOT NULL,
         active INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -100,6 +100,18 @@ try {
     db.exec("ALTER TABLE applications ADD COLUMN latex_report TEXT NOT NULL DEFAULT ''");
   }
   db.exec(`
+    CREATE TABLE IF NOT EXISTS failures (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      stage TEXT NOT NULL CHECK (stage IN ('scan', 'discover', 'prepare', 'assist', 'login')),
+      target TEXT NOT NULL,
+      url TEXT NOT NULL DEFAULT '',
+      job_id INTEGER REFERENCES jobs(id) ON DELETE CASCADE,
+      application_id INTEGER REFERENCES applications(id) ON DELETE CASCADE,
+      reason TEXT NOT NULL,
+      occurred_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      resolved_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS failures_open ON failures(resolved_at);
     CREATE TABLE IF NOT EXISTS research_runs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       goal TEXT NOT NULL,
@@ -230,6 +242,11 @@ export function listSources() {
 export function addSource(type, slug) {
   const result = db.prepare('INSERT INTO sources (type, slug) VALUES (?, ?)').run(type, slug);
   return db.prepare('SELECT * FROM sources WHERE id = ?').get(result.lastInsertRowid);
+}
+
+/** Adds a source unless it is already there; returns whether it was new. */
+export function addSourceIfNew(type, slug) {
+  return db.prepare('INSERT OR IGNORE INTO sources (type, slug) VALUES (?, ?)').run(type, slug).changes > 0;
 }
 
 export function removeSource(id) {
@@ -480,4 +497,40 @@ export function getResearch(id) {
 
 export function listResearch(limit = 20) {
   return db.prepare('SELECT * FROM research_runs ORDER BY id DESC LIMIT ?').all(limit).map((row) => ({ ...row, result: JSON.parse(row.result) }));
+}
+
+// Failed links and steps, kept until resolved so the tracker can offer a manual path.
+export function recordFailure({ stage, target, url = '', jobId = null, applicationId = null, reason }) {
+  // Keep one open row per thing that failed; a repeat refreshes its reason and time.
+  const open = db.prepare(`SELECT id FROM failures WHERE resolved_at IS NULL AND stage = ? AND target = ?
+    AND IFNULL(job_id, 0) = IFNULL(?, 0) AND IFNULL(application_id, 0) = IFNULL(?, 0)`).get(stage, target, jobId, applicationId);
+  if (open) {
+    db.prepare("UPDATE failures SET reason = ?, url = ?, occurred_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").run(String(reason).slice(0, 1000), url, open.id);
+    return open.id;
+  }
+  return db.prepare('INSERT INTO failures (stage, target, url, job_id, application_id, reason) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(stage, target, url, jobId, applicationId, String(reason).slice(0, 1000)).lastInsertRowid;
+}
+
+export function listFailures({ open = true, limit = 200 } = {}) {
+  return db.prepare(`
+    SELECT failures.*, jobs.title, jobs.company, applications.status AS application_status
+    FROM failures
+    LEFT JOIN applications ON applications.id = failures.application_id
+    LEFT JOIN jobs ON jobs.id = COALESCE(failures.job_id, applications.job_id)
+    WHERE ${open ? 'failures.resolved_at IS NULL' : '1 = 1'}
+    ORDER BY failures.occurred_at DESC LIMIT ?
+  `).all(limit);
+}
+
+export function resolveFailures({ id = null, stage = null, target = null, jobId = null, applicationId = null }) {
+  const clauses = ['resolved_at IS NULL'];
+  const values = [];
+  if (id) { clauses.push('id = ?'); values.push(id); }
+  if (stage) { clauses.push('stage = ?'); values.push(stage); }
+  if (target) { clauses.push('target = ?'); values.push(target); }
+  if (jobId) { clauses.push('job_id = ?'); values.push(jobId); }
+  if (applicationId) { clauses.push('application_id = ?'); values.push(applicationId); }
+  if (values.length === 0) return 0;
+  return db.prepare(`UPDATE failures SET resolved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE ${clauses.join(' AND ')}`).run(...values).changes;
 }

@@ -38,6 +38,9 @@ research.js: model plans searches ──► SearXNG / Ollama web search ──�
 | 2 | Research agent with cited findings, plan and risks | Built, tested with fake search and pages |
 | 3 | Ashby, Workable, SmartRecruiters boards; timed scans; cross-board duplicate check | Built, tested with fixtures (not yet against live APIs) |
 | 3 | Batch prepare top N, batch approve ticked drafts, assisted-apply queue | Built; queue logic tested, browser step needs Chrome |
+| 4 | Tracker: every job found, every failed or paused link with its reason, and a manual-fill kit | Built, tested through the server |
+| 4 | Wide discovery: read any company's site for its job platform or schema.org job listings, Workday boards, career-page sources, and web search across job platforms for a role | Built, tested with fake sites (not yet against live sites) |
+| 4 | Saved logins, encrypted locally, used by assisted apply on the matching site only | Built; vault tested, the browser sign-in test needs Chrome |
 
 ## Edge cases and how each is handled
 
@@ -66,6 +69,24 @@ research.js: model plans searches ──► SearXNG / Ollama web search ──�
 | Redirect to another site | Pauses; the person continues there |
 | Several applications on one portal | The queue waits `ASSIST_HOST_DELAY_MS` (default 15 s) between visits to the same host |
 
+## Phase 4 details
+
+**Tracker.** Every scan, discovery, draft, assisted-apply and sign-in failure is saved with the link and a plain reason, one open row per thing, and refreshed if it fails again. It clears when the step later succeeds, when you confirm the submission, or when you dismiss it. Each application in the list has **Fill manually**: the posting link, your name, email, phone and location, the cover letter and recruiter message with copy buttons, and the tailored CV PDF and LaTeX ZIP. The **All jobs** table shows every job found with its source, match and stage.
+
+**Wide discovery.** Many companies do not use a famous board. For each company site you give it, ProofLoop reads the home page, `/careers`, `/jobs` and up to a few more career-looking links on the same site. It recognises Greenhouse, Lever, Ashby, Workable, SmartRecruiters and Workday links, adds them as sources, and reads schema.org `JobPosting` data (the format Google for Jobs uses) from any career page, adding that page as a source too. With web search set up, it can also search each job platform for a role to find company boards you didn't know about. Paid auto-search tools work from crawled indexes like this; ProofLoop builds yours locally and politely: it obeys robots.txt (including Crawl-delay), waits at least 2 s between requests to one host, reads at most 6 pages per company and 50 companies per run, refuses local and private addresses, and stops on a 429.
+
+**Saved logins.** You create the vault with a passphrase; ProofLoop derives a key with scrypt and encrypts each username and password together with AES-256-GCM. Only the site's host is stored in plain text, so logins can be matched. The key exists only in memory while the vault is unlocked (it locks after 30 idle minutes and on restart), and passwords are never returned by the API, logged or written to the tracker. Assisted apply uses a login only when the page's host is the saved host or a subdomain of it, and only over https. It tries once per tab: a wrong password pauses as a failed sign-in instead of retrying and risking a lockout. CAPTCHAs and one-time codes still pause for you. A forgotten passphrase cannot be recovered; **reset** deletes every saved login.
+
+| Case | Handling |
+| --- | --- |
+| Look-alike sign-in page | No login is typed: the host must match the saved site exactly or be its subdomain |
+| Wrong or changed password | One try per tab, then a "sign-in failed" entry in the tracker |
+| Sign-in in two steps (email page, then password page) | Not recognised yet; pauses so you sign in yourself |
+| Single sign-on to another site | Pauses as a different site |
+| Site disallows crawling | That page is skipped and the reason is shown |
+| Site has no job platform or listings ProofLoop can read | Listed in the tracker so you can find its careers page yourself |
+| Same company found twice | Sources are added only once |
+
 ## Deliberately not built
 
 - **CAPTCHA solving or bot-detection evasion.** These checks exist to stop automated use, and getting around them breaks the sites' terms. ProofLoop detects them and pauses for the person instead.
@@ -74,5 +95,6 @@ research.js: model plans searches ──► SearXNG / Ollama web search ──�
 ## Not yet verified here
 
 - Live calls to the Ashby, Workable and SmartRecruiters APIs (this build environment could not reach them). They follow the public API shapes and are covered by fixture tests.
-- The Chrome-based tests, which need Google Chrome installed. They run on a normal computer with `bun run test`.
+- The Chrome-based tests, which need Google Chrome installed, including the new saved-login sign-in tests. They run on a normal computer with `bun run test`.
+- Live discovery against real company sites and Workday boards (blocked here); covered by fake-site tests.
 - A real LaTeX compile and a real Ollama model. Both are covered by fakes in the tests; run the app with Tectonic and a pulled model to check end to end.

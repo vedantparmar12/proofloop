@@ -79,22 +79,35 @@ export function isPrivateAddress(address) {
  * Reads one public web page as text. Search results are untrusted, so this
  * refuses local and private addresses (including after redirects).
  */
-export async function fetchPage(rawUrl, options = {}) {
-  const fetchImpl = options.fetch || fetch;
+export async function assertPublicUrl(url, options = {}) {
   const resolve = options.lookup || ((host) => lookup(host, { all: true }));
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Only plain http(s) pages can be read');
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const addresses = net.isIP(host) ? [{ address: host }] : await resolve(host);
+  if (!addresses.length || addresses.some((entry) => isPrivateAddress(entry.address))) throw new Error('Refused to read a local or private address');
+}
+
+/** GET with manual redirects, each hop checked against local and private addresses. */
+export async function safeGet(rawUrl, options = {}) {
+  const fetchImpl = options.fetch || fetch;
   let url = new URL(rawUrl);
   for (let hop = 0; hop < 4; hop += 1) {
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Only plain http(s) pages can be read');
-    const host = url.hostname.replace(/^\[|\]$/g, '');
-    const addresses = net.isIP(host) ? [{ address: host }] : await resolve(host);
-    if (!addresses.length || addresses.some((entry) => isPrivateAddress(entry.address))) throw new Error('Refused to read a local or private address');
-    const response = await fetchImpl(url, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'user-agent': 'ProofLoop research (local)', accept: 'text/html,text/plain' } });
+    await assertPublicUrl(url, options);
+    const response = await fetchImpl(url, { redirect: 'manual', signal: AbortSignal.timeout(options.timeoutMs ?? 15000), headers: { 'user-agent': options.userAgent || 'ProofLoop research (local)', accept: options.accept || 'text/html,text/plain' } });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const next = response.headers.get('location');
       if (!next) throw new Error('Redirect without a location');
       url = new URL(next, url);
       continue;
     }
+    return { response, url };
+  }
+  throw new Error('Too many redirects');
+}
+
+export async function fetchPage(rawUrl, options = {}) {
+  {
+    const { response, url } = await safeGet(rawUrl, options);
     if (!response.ok) throw new Error(`The page returned ${response.status}`);
     const type = response.headers.get('content-type') || '';
     if (!/text\/html|text\/plain|application\/xhtml/i.test(type)) throw new Error(`Skipped a non-text page (${type.split(';')[0] || 'unknown type'})`);
@@ -106,7 +119,6 @@ export async function fetchPage(rawUrl, options = {}) {
       : body;
     return { url: url.href, text: text.replace(/\n{3,}/g, '\n\n').trim().slice(0, PAGE_CHARS) };
   }
-  throw new Error('Too many redirects');
 }
 
 const planSchema = z.object({

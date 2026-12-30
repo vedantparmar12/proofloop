@@ -1,6 +1,23 @@
 import { convert } from 'html-to-text';
 
-export const SOURCE_TYPES = ['greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters'];
+export const SOURCE_TYPES = ['greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters', 'workday', 'careers'];
+
+/** Checks and tidies a source identifier for its platform. */
+export function normaliseSourceSlug(type, value) {
+  const slug = String(value || '').trim();
+  if (type === 'careers') {
+    const url = new URL(/^https?:\/\//i.test(slug) ? slug : `https://${slug}`);
+    if (url.protocol !== 'https:' || url.username || url.password || !url.hostname.includes('.')) throw new Error('A career page must be an https address');
+    return url.href;
+  }
+  if (type === 'workday') {
+    const match = slug.match(/^([a-z0-9-]+)\|(wd\d{1,3})\|([A-Za-z0-9_-]+)$/i) || slug.match(/^https?:\/\/([a-z0-9-]+)\.(wd\d{1,3})\.myworkdayjobs\.com\/(?:[a-z]{2}-[A-Z]{2}\/)?([A-Za-z0-9_-]+)/i);
+    if (!match) throw new Error('A Workday source is its careers address, like https://acme.wd5.myworkdayjobs.com/External');
+    return `${match[1].toLowerCase()}|${match[2].toLowerCase()}|${match[3]}`;
+  }
+  if (!/^[a-zA-Z0-9_.-]{1,100}$/.test(slug)) throw new Error('Use the board slug from its address, like "acme"');
+  return slug;
+}
 
 export async function scanSource(source, options = {}) {
   if (source.type === 'greenhouse') return scanGreenhouse(source.slug);
@@ -8,12 +25,17 @@ export async function scanSource(source, options = {}) {
   if (source.type === 'ashby') return scanAshby(source.slug, options);
   if (source.type === 'workable') return scanWorkable(source.slug, options);
   if (source.type === 'smartrecruiters') return scanSmartRecruiters(source.slug, options);
+  if (source.type === 'workday') return scanWorkday(source.slug, options);
+  if (source.type === 'careers') {
+    const { scanCareerPage } = await import('./discovery.js');
+    return scanCareerPage(source.slug, options);
+  }
   throw new Error(`Unsupported source: ${source.type}`);
 }
 
 // Public job-board APIs. Each call is bounded; a 429 is reported, never retried in a loop.
-async function getJson(url, label, slug, options) {
-  const response = await (options.fetch || fetch)(url, { signal: AbortSignal.timeout(20000), headers: { accept: 'application/json' } });
+async function getJson(url, label, slug, options, init = {}) {
+  const response = await (options.fetch || fetch)(url, { signal: AbortSignal.timeout(20000), ...init, headers: { accept: 'application/json', ...init.headers } });
   if (response.status === 429) throw new Error(`${label} is rate limiting requests for ${slug}. Try again later.`);
   if (!response.ok) throw new Error(`${label} returned ${response.status} for ${slug}`);
   return response.json();
@@ -139,7 +161,7 @@ export function normalizeLeverJob(slug, job) {
   };
 }
 
-function htmlToText(value) {
+export function htmlToText(value) {
   const options = {
     wordwrap: false,
     selectors: [
@@ -150,4 +172,46 @@ function htmlToText(value) {
   let text = convert(value, options);
   if (/<\/?[a-z][^>]*>/i.test(text)) text = convert(text, options);
   return text.slice(0, 60000);
+}
+
+// Workday career sites expose a public JSON endpoint behind each careers page.
+export async function scanWorkday(slug, options = {}) {
+  const [tenant, pod, site] = slug.split('|');
+  if (!tenant || !pod || !site) throw new Error(`Invalid Workday source ${slug}`);
+  const host = `https://${tenant}.${pod}.myworkdayjobs.com`;
+  const base = `${host}/wday/cxs/${encodeURIComponent(tenant)}/${encodeURIComponent(site)}`;
+  const postings = [];
+  const pages = options.workdayPages ?? 5;
+  for (let page = 0; page < pages; page += 1) {
+    const payload = await getJson(`${base}/jobs`, 'Workday', slug, options, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ appliedFacets: {}, limit: 20, offset: page * 20, searchText: options.searchText || '' }),
+    });
+    if (!Array.isArray(payload.jobPostings)) throw new Error(`Unexpected Workday response for ${slug}`);
+    postings.push(...payload.jobPostings);
+    if (payload.jobPostings.length < 20 || postings.length >= (payload.total ?? Infinity)) break;
+  }
+  const limited = postings.filter((posting) => posting.externalPath).slice(0, options.detailLimit ?? 40);
+  const jobs = [];
+  for (let index = 0; index < limited.length; index += 4) {
+    jobs.push(...await Promise.all(limited.slice(index, index + 4).map(async (posting) => {
+      const detail = await getJson(`${base}${posting.externalPath}`, 'Workday', slug, options).catch(() => null);
+      return normalizeWorkdayJob(slug, posting, detail, host, site);
+    })));
+  }
+  return jobs;
+}
+
+export function normalizeWorkdayJob(slug, posting, detail, host, site) {
+  const info = detail?.jobPostingInfo || {};
+  return {
+    source: 'workday',
+    sourceJobId: String(info.jobReqId || info.id || posting.bulletFields?.[0] || posting.externalPath),
+    company: detail?.hiringOrganization?.name || slug.split('|')[0],
+    title: String(info.title || posting.title || 'Untitled role'),
+    location: String(info.location || posting.locationsText || ''),
+    url: info.externalUrl || `${host}/${site}${posting.externalPath}`,
+    description: htmlToText(info.jobDescription || ''),
+    postedAt: info.startDate || null,
+  };
 }

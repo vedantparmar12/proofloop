@@ -16,6 +16,7 @@ const observations = new EventEmitter();
 let submissions = 0;
 let visits = 0;
 let uploads = 0;
+const signIns = [];
 const server = createServer(async (request, response) => {
   if (request.url === '/submit') submissions += 1;
   if (request.url === '/observe') {
@@ -27,6 +28,26 @@ const server = createServer(async (request, response) => {
     return;
   }
   if (request.url === '/favicon.ico') return response.writeHead(204).end();
+  if (request.url === '/session' && request.method === 'POST') {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    const form = new URLSearchParams(body);
+    signIns.push(form.get('email'));
+    if (form.get('email') === 'ada@example.com' && form.get('password') === 'right-password') {
+      response.writeHead(302, { 'set-cookie': 'session=ok; Path=/', location: '/account' }).end();
+    } else {
+      response.writeHead(302, { location: '/secure' }).end();
+    }
+    return;
+  }
+  if (['/secure', '/account'].includes(request.url) && !/session=ok/.test(request.headers.cookie || '')) {
+    response.setHeader('content-type', 'text/html');
+    return response.end('<!doctype html><form action="/session" method="post"><input name="email" type="email"><input name="password" type="password"><button type="submit">Sign in</button></form>');
+  }
+  if (request.url === '/account') {
+    response.setHeader('content-type', 'text/html');
+    return response.end('<!doctype html><p>Welcome back</p>');
+  }
   visits += 1;
   response.setHeader('content-type', 'text/html');
   const blocker = request.url === '/login' ? '<input type="password">'
@@ -122,6 +143,31 @@ test('coalesces concurrent requests for the same application', async () => {
   assert.deepEqual(results[0], results[1]);
   assert.equal(visits, beforeVisits + 1);
   assert.equal(submissions, 0);
+});
+
+test('without a saved login, a sign-in page pauses for the person', async () => {
+  const result = await assistApplication({ ...application, id: 40, url: `${baseUrl}/secure` }, profile, pdfPath, { headless: true });
+  assert.equal(result.paused, 'login-or-captcha');
+  assert.equal(signIns.length, 0);
+});
+
+test('a wrong saved password is tried once, then pauses as a failed sign-in', async () => {
+  const credentialFor = (url) => (new URL(url).hostname === '127.0.0.1' ? { username: 'ada@example.com', password: 'wrong' } : null);
+  const item = { ...application, id: 41, url: `${baseUrl}/secure` };
+  assert.equal((await assistApplication(item, profile, pdfPath, { headless: true, credentialFor })).paused, 'login-failed');
+  assert.equal((await assistApplication(item, profile, pdfPath, { headless: true, credentialFor })).paused, 'login-failed');
+  assert.equal(signIns.length, 1, 'never retried in a loop');
+});
+
+test('signs in with the saved login for that site, returns to the posting and fills it', async () => {
+  const credentialFor = (url) => (new URL(url).hostname === '127.0.0.1' ? { username: 'ada@example.com', password: 'right-password' } : null);
+  const observed = once(observations, 'upload', { signal: AbortSignal.timeout(15000) });
+  const result = await assistApplication({ ...application, id: 42, url: `${baseUrl}/secure` }, profile, pdfPath, { headless: true, credentialFor });
+  assert.equal(result.paused, null);
+  assert.equal(result.signedIn, true);
+  assert.equal(result.cvAttached, true);
+  await observed;
+  assert.equal(submissions, 0, 'signing in never submits the application');
 });
 
 test('rejects URLs with credentials or non-web schemes', async () => {

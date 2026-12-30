@@ -65,6 +65,9 @@ export function renderView(view, state) {
     case 'research':
       content = renderResearch(state);
       break;
+    case 'tracker':
+      content = renderTracker(state);
+      break;
     default:
       throw new Error('Unknown view');
   }
@@ -189,7 +192,8 @@ export function renderAssist(result) {
 export function renderCounts(state) {
   return `<span class="count" id="jobs-count" hx-swap-oob="outerHTML">${state.jobs.filter((job) => job.status === 'new').length}</span>
     <span class="count" id="review-count" hx-swap-oob="outerHTML">${state.applications.filter((item) => item.status === 'draft').length}</span>
-    <span class="count" id="applications-count" hx-swap-oob="outerHTML">${state.applications.length}</span>`;
+    <span class="count" id="applications-count" hx-swap-oob="outerHTML">${state.applications.length}</span>
+    <span class="count" id="tracker-count" hx-swap-oob="outerHTML">${(state.failures || []).length}</span>`;
 }
 
 export function renderActivity({ events, nextBefore }) {
@@ -312,6 +316,15 @@ function renderProfile(state) {
           <label>Company board slug<input name="slug" placeholder="company-name" pattern="[A-Za-z0-9_-]+" required maxlength="100"></label>
           <button class="button secondary" type="submit">Add source</button>
         </form>
+        <div class="panel" id="vault-panel"><div class="panel-heading"><div><h2>Saved logins</h2><p>Job-site logins for assisted apply, encrypted on this computer with your passphrase. ProofLoop types a login only into that exact site over https, tries once per tab, and still stops for CAPTCHAs and sign-in codes.</p></div></div>${renderVault(state.vault || { initialized: false, unlocked: false, sites: [] })}</div>
+        <form id="discover-form" class="panel" hx-post="/api/discover" hx-target="#discover-result" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="#discover-form button, .nav-item">
+          <div class="panel-heading"><div><h2>Discover career sites</h2><p>ProofLoop reads each company's own site, finds its job platform (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Workday) or job listings, and adds them as sources. It follows robots.txt and pauses between requests.</p></div></div>
+          <label>Company websites <span class="hint">One per line, up to 50</span><textarea name="companies" rows="4" maxlength="20000" placeholder="razorpay.com&#10;https://www.zerodha.com/careers"></textarea></label>
+          <label>Or search job platforms for a role <span class="hint">Needs web search set up</span><input name="role" maxlength="200" placeholder="Backend Engineer"></label>
+          <label>Location for that search<input name="location" maxlength="200" placeholder="Bengaluru"></label>
+          <button class="button secondary" type="submit">Discover</button>
+          <div id="discover-result" role="status"></div>
+        </form>
         <div class="panel"><div class="panel-heading"><div><h2>Connected boards</h2><p>Duplicates are removed automatically.</p></div></div><div id="sources-list" class="sources-list">${renderSources(state.sources)}</div></div>
         <div class="panel setup-note"><h2>Gemini CLI</h2><p>Drafting uses your existing local Gemini CLI login. Install and authenticate <code>gemini</code> before selecting “Prepare application”.</p></div>
       </div>
@@ -422,4 +435,105 @@ export function renderQueueResult(result) {
     lines.push('<p>Every approved application has been opened. Confirm each one in ProofLoop after you submit it in the portal.</p>');
   }
   return lines.join('');
+}
+
+const STAGE_LABELS = { scan: 'Board scan', discover: 'Career site', prepare: 'Drafting', assist: 'Assisted apply', login: 'Sign-in' };
+
+function jobStage(job, applications) {
+  const application = applications.find((item) => item.id === job.application_id);
+  if (application?.outcome) return OUTCOME_LABELS[application.outcome] || application.outcome;
+  if (application) return { draft: 'Draft', approved: 'Approved', submitted: 'Submitted' }[application.status] || application.status;
+  return job.status === 'skipped' ? 'Skipped' : 'Found';
+}
+
+function renderTracker(state) {
+  const failures = state.failures || [];
+  const jobs = state.jobs || [];
+  const bySource = {};
+  for (const job of jobs) bySource[job.source] = (bySource[job.source] || 0) + 1;
+  const shown = jobs.slice(0, 300);
+  return `
+    <div class="page-heading"><div><p class="eyebrow">TRACKER</p><h1>Every job, every step, every snag.</h1><p>Everything ProofLoop found or tried, and each link that needs you, with what you need to finish it by hand.</p></div></div>
+    <div class="metrics-grid" aria-label="Tracker totals">
+      <div class="metric"><strong id="tracker-jobs">${jobs.length}</strong><span>Jobs found</span></div>
+      <div class="metric"><strong>${state.metrics.drafts + state.metrics.approved}</strong><span>Drafted or approved</span></div>
+      <div class="metric"><strong>${state.metrics.submitted}</strong><span>Confirmed submitted</span></div>
+      <div class="metric"><strong id="tracker-failures">${failures.length}</strong><span>Need you</span></div>
+    </div>
+    <p class="tracking-note">${Object.entries(bySource).map(([source, count]) => `${escapeHtml(source)}: ${count}`).join(' · ') || 'No jobs yet. Add sources or discover career sites in Profile & sources.'}</p>
+    <div class="panel"><div class="panel-heading"><div><h2>Needs you</h2><p>Failed or paused links, newest first. Each stays here until it succeeds, you confirm the submission, or you dismiss it.</p></div></div>
+      <div id="failure-list" class="failure-list">${failures.length ? failures.map(renderFailure).join('') : '<p>Nothing needs you right now.</p>'}</div>
+    </div>
+    <div class="panel"><div class="panel-heading"><div><h2>All jobs</h2><p>${jobs.length > shown.length ? `Showing the top ${shown.length} of ${jobs.length} by match.` : 'Sorted by match.'}</p></div></div>
+      <div class="table-wrap"><table class="tracker-table"><thead><tr><th>Company</th><th>Role</th><th>Source</th><th>Match</th><th>Stage</th><th></th></tr></thead><tbody>
+      ${shown.map((job) => `<tr><td>${escapeHtml(job.company)}</td><td>${escapeHtml(job.title)}${job.duplicate_of ? ' <span class="duplicate-flag">duplicate?</span>' : ''}</td><td>${escapeHtml(job.source)}</td><td>${escapeHtml(job.match_score)}%</td><td>${escapeHtml(jobStage(job, state.applications))}</td><td><a class="text-link" href="${safeUrl(job.url)}" target="_blank" rel="noopener noreferrer">Open</a></td></tr>`).join('')}
+      </tbody></table></div>
+    </div>`;
+}
+
+function renderFailure(failure) {
+  const id = urlId(failure.id);
+  const actions = [];
+  if (failure.url) actions.push(`<a class="button ghost small" href="${safeUrl(failure.url)}" target="_blank" rel="noopener noreferrer">Open link</a>`);
+  if (failure.application_id && failure.application_status !== 'submitted') {
+    actions.push(`<button type="button" class="button secondary small" data-action="manual-kit" hx-get="/views/applications/${urlId(failure.application_id)}/manual" hx-target="#job-detail" hx-swap="innerHTML">Fill manually</button>`);
+  }
+  if (failure.stage === 'prepare' && failure.job_id) {
+    actions.push(`<button type="button" class="button secondary small" data-action="retry-prepare" hx-post="/api/jobs/${urlId(failure.job_id)}/prepare" hx-target="#dashboard" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this, .nav-item">Retry draft</button>`);
+  }
+  actions.push(`<button type="button" class="icon-button" data-action="dismiss-failure" hx-post="/api/failures/${id}/resolve" hx-target="#dashboard" hx-swap="innerHTML">Dismiss</button>`);
+  return `<article class="failure-item" id="failure-${escapeHtml(failure.id)}">
+    <div><p class="eyebrow">${escapeHtml(STAGE_LABELS[failure.stage] || failure.stage)} · <time datetime="${escapeHtml(failure.occurred_at)}">${escapeHtml(failure.occurred_at)}</time> (UTC)</p>
+    <h3>${escapeHtml(failure.company && failure.title ? `${failure.company}: ${failure.title}` : failure.target)}</h3>
+    <p>${escapeHtml(failure.reason)}</p>${failure.url ? `<p class="hint failure-url">${escapeHtml(failure.url)}</p>` : ''}</div>
+    <div class="failure-actions">${actions.join('')}</div>
+  </article>`;
+}
+
+/** Everything needed to finish an application by hand, with copy buttons. */
+export function renderManualKit(application, profile) {
+  const endpoint = `/api/applications/${urlId(application.id)}`;
+  const field = (key, label, value, multiline = false) => value ? `<div class="kit-field"><label for="kit-${key}">${escapeHtml(label)}</label>${multiline
+    ? `<textarea id="kit-${key}" rows="8" readonly>${escapeHtml(value)}</textarea>`
+    : `<input id="kit-${key}" readonly value="${escapeHtml(value)}">`}<button type="button" class="button ghost small" data-copy="#kit-${key}">Copy</button></div>` : '';
+  return `
+    <p class="eyebrow">MANUAL-FILL KIT · ${escapeHtml(application.status)}</p>
+    <h2>${escapeHtml(application.company)}: ${escapeHtml(application.title)}</h2>
+    <p>Open the posting, then copy each value into the form. Answer screening questions yourself and check everything before you submit.</p>
+    <div class="detail-actions"><a class="button primary" href="${safeUrl(application.url)}" target="_blank" rel="noopener noreferrer">Open application page</a><a class="button ghost" href="${endpoint}/pdf">Download CV PDF</a>${application.cv_format === 'latex' ? `<a class="button ghost" href="${endpoint}/latex">Download LaTeX ZIP</a>` : ''}</div>
+    <div class="kit">
+      ${field('name', 'Full name', profile.name)}
+      ${field('email', 'Email', profile.email)}
+      ${field('phone', 'Phone', profile.phone)}
+      ${field('location', 'Location', profile.location)}
+      ${field('cover', 'Cover letter', application.cover_letter, true)}
+      ${field('message', 'Recruiter message', application.recruiter_message, true)}
+    </div>
+    ${application.status === 'approved' ? `<div class="detail-actions"><button type="button" class="button primary" data-action="submitted" hx-post="${endpoint}/submit" hx-target="#dashboard" hx-swap="innerHTML" hx-confirm="Did you complete and verify the final submission in the job portal?">Confirm submitted</button></div>` : application.status === 'draft' ? '<p class="hint">This is still a draft. Review and approve it before you submit.</p>' : ''}`;
+}
+
+export function renderDiscoverResult(report) {
+  const lines = report.companies.map((item) => item.error
+    ? `<p><strong>${escapeHtml(item.company)}</strong>: ${escapeHtml(item.error)}</p>`
+    : `<p><strong>${escapeHtml(item.company)}</strong>: ${escapeHtml(item.boards)} boards, ${escapeHtml(item.jobs)} listings from ${escapeHtml(item.pagesRead)} pages${item.notes?.length ? ` · ${escapeHtml(item.notes[0])}` : ''}</p>`);
+  if (report.search) lines.push(`<p><strong>Platform search</strong>: ${escapeHtml(report.search.boards)} boards found${report.search.notes?.length ? ` · ${escapeHtml(report.search.notes[0])}` : ''}</p>`);
+  lines.push(`<p>${report.added.length ? `Added ${escapeHtml(report.added.length)} new sources. Select Scan sources on Jobs to load their openings.` : 'No new sources added.'} Sites with nothing found are listed in Tracker.</p>`);
+  return lines.join('');
+}
+
+export function renderVault(status) {
+  if (!status.unlocked) {
+    return `<div id="vault"><form id="vault-unlock" hx-post="/api/vault/unlock" hx-target="#vault" hx-swap="outerHTML" hx-disabled-elt="#vault-unlock button">
+      <label>${status.initialized ? 'Passphrase' : 'Choose a passphrase'} <span class="hint">${status.initialized ? `${status.sites.length} saved logins` : 'At least 10 characters. It cannot be recovered.'}</span><input name="passphrase" type="password" autocomplete="${status.initialized ? 'current-password' : 'new-password'}" minlength="10" required></label>
+      <button class="button secondary" type="submit">${status.initialized ? 'Unlock' : 'Create vault'}</button></form></div>`;
+  }
+  return `<div id="vault">
+    <div class="sources-list">${status.sites.length ? status.sites.map((site) => `<div class="source-item"><div><strong>${escapeHtml(site.host)}</strong><small>${escapeHtml(site.username)}</small></div><button type="button" class="icon-button" hx-delete="/api/vault/credentials/${urlId(site.id)}" hx-target="#vault" hx-swap="outerHTML" hx-confirm="Delete the saved login for ${escapeHtml(site.host)}?">Delete</button></div>`).join('') : '<p>No saved logins yet.</p>'}</div>
+    <form id="vault-add" hx-post="/api/vault/credentials" hx-target="#vault" hx-swap="outerHTML" hx-disabled-elt="#vault-add button">
+      <label>Site <span class="hint">The sign-in page's site, like careers.example.com</span><input name="site" required maxlength="300" autocomplete="off"></label>
+      <label>Username or email<input name="username" required maxlength="320" autocomplete="off"></label>
+      <label>Password<input name="password" type="password" required maxlength="1000" autocomplete="new-password"></label>
+      <button class="button secondary" type="submit">Save login</button>
+      <button class="button ghost" type="button" hx-post="/api/vault/lock" hx-target="#vault" hx-swap="outerHTML">Lock</button>
+    </form></div>`;
 }

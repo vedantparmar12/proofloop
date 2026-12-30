@@ -74,11 +74,21 @@ async function run(action, args) {
   if (action === 'assist-queue') {
     return request('/api/batch/assist', { method: 'POST', body: JSON.stringify(args.length ? { ids: args.map(Number) } : {}) });
   }
+  if (action === 'discover' && args.length) {
+    return request('/api/discover', { method: 'POST', body: JSON.stringify({ companies: args.join('\n') }) });
+  }
+  if (action === 'find-boards' && value) {
+    return request('/api/discover', { method: 'POST', body: JSON.stringify({ role: value, location: args[1] || '' }) });
+  }
+  if (action === 'failures') {
+    const tracker = await request('/api/tracker');
+    return tracker.failures.map((item) => ({ id: item.id, stage: item.stage, target: item.target, url: item.url, reason: item.reason, at: item.occurred_at }));
+  }
   if (action === 'research' && value) {
     const run = await request('/api/research', { method: 'POST', body: JSON.stringify({ goal: value, ...(args[1] ? { jobId: Number(args[1]) } : {}) }) });
     return { id: run.id, summary: run.result.summary, findings: run.result.findings, plan: run.result.plan, risks: run.result.risks, sources: run.result.sources };
   }
-  return `Usage:\n  bun run cli status\n  bun run cli log [before-event-id]\n  bun run cli search <indeed|linkedin> "<role>" "<location>" [country]\n  bun run cli scan\n  bun run cli list\n  bun run cli prepare <job-id>\n  bun run cli approve <application-id>\n  bun run cli assist <application-id>\n  bun run cli submitted <application-id>\n  bun run cli outcome <application-id> <interview|offer|rejected|hired|withdrawn|no_response> [note]\n  bun run cli prepare-top [count]\n  bun run cli approve-many <application-id> [...]\n  bun run cli assist-queue [application-id ...]\n  bun run cli research "<goal>" [job-id]\n\nJobSpy needs bun run setup:jobspy and searches at most once per minute. Assisted apply opens visible Chrome and never submits. Mark submitted only after confirming it in the job portal. Record outcomes only after the employer tells you; they are never inferred or sent automatically. ATS checks are mechanical, not a guarantee.`;
+  return `Usage:\n  bun run cli status\n  bun run cli log [before-event-id]\n  bun run cli search <indeed|linkedin> "<role>" "<location>" [country]\n  bun run cli scan\n  bun run cli list\n  bun run cli prepare <job-id>\n  bun run cli approve <application-id>\n  bun run cli assist <application-id>\n  bun run cli submitted <application-id>\n  bun run cli outcome <application-id> <interview|offer|rejected|hired|withdrawn|no_response> [note]\n  bun run cli prepare-top [count]\n  bun run cli approve-many <application-id> [...]\n  bun run cli assist-queue [application-id ...]\n  bun run cli research "<goal>" [job-id]\n  bun run cli discover <company-site> [...]\n  bun run cli find-boards "<role>" [location]\n  bun run cli failures\n\nJobSpy needs bun run setup:jobspy and searches at most once per minute. Assisted apply opens visible Chrome and never submits. Mark submitted only after confirming it in the job portal. Record outcomes only after the employer tells you; they are never inferred or sent automatically. ATS checks are mechanical, not a guarantee.`;
 }
 
 async function request(path, options = {}) {

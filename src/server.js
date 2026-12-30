@@ -7,10 +7,14 @@ import { createRequire } from 'node:module';
 import { z } from 'zod';
 import {
   addSource,
+  addSourceIfNew,
   clearResumeProject,
   createApplication,
   getResumeProject,
   listResearch,
+  listFailures,
+  recordFailure,
+  resolveFailures,
   saveResearch,
   saveResumeProject,
   dataDirectory,
@@ -32,7 +36,9 @@ import {
   updateProfile,
   upsertJob,
 } from './db.js';
-import { SOURCE_TYPES, scanSource } from './connectors.js';
+import { SOURCE_TYPES, normaliseSourceSlug, scanSource } from './connectors.js';
+import { discoverCompany, findBoardsBySearch } from './discovery.js';
+import { credentialFor, deleteCredential, lockVault, resetVault, saveCredential, unlockVault, vaultStatus } from './vault.js';
 import { jobspySearchSchema, searchJobspy } from './jobspy.js';
 import { rankJob } from './matcher.js';
 import { createDraft } from './gemini.js';
@@ -44,7 +50,7 @@ import { llmConfig, providerLabel } from './llm.js';
 import { readZip, writeZip } from './zip.js';
 import { runResearch, searchConfig } from './research.js';
 import { BATCH_LIMIT, annotateDuplicates, assistQueue, duplicateKey, pickJobsToPrepare, prepareBatch } from './queue.js';
-import { renderView, renderJobs, renderSources, renderDraft, renderJob, renderCvText, renderAssist, renderCounts, renderActivity, renderLatexStatus, renderResearchRun, renderQueueResult } from './views.js';
+import { renderView, renderJobs, renderSources, renderDraft, renderJob, renderCvText, renderAssist, renderCounts, renderActivity, renderLatexStatus, renderResearchRun, renderQueueResult, renderManualKit, renderDiscoverResult, renderVault } from './views.js';
 
 const require = createRequire(import.meta.url);
 const port = Number(process.env.PORT || 3000);
@@ -64,7 +70,19 @@ const profileSchema = z.object({
 });
 const sourceSchema = z.object({
   type: z.enum(SOURCE_TYPES),
-  slug: z.string().trim().regex(/^[a-zA-Z0-9_-]{1,100}$/),
+  slug: z.string().trim().min(1).max(500),
+}).transform((value, context) => {
+  try {
+    return { type: value.type, slug: normaliseSourceSlug(value.type, value.slug) };
+  } catch (error) {
+    context.addIssue({ code: 'custom', message: error.message });
+    return z.NEVER;
+  }
+});
+const discoverSchema = z.object({
+  companies: z.string().trim().max(20000).default(''),
+  role: z.string().trim().max(200).default(''),
+  location: z.string().trim().max(200).default(''),
 });
 const draftSchema = z.object({
   tailoredCv: z.string().trim().min(100).max(60000),
@@ -80,6 +98,14 @@ let batchRunning = false;
 let scanRunning = null;
 let lastScheduledScan = null;
 const preparing = new Set();
+const PAUSE_REASONS = {
+  'login-or-captcha': 'The portal asked for a sign-in, a code or a CAPTCHA. Finish it in Chrome, or fill the form yourself.',
+  'captcha': 'The portal showed a CAPTCHA. Solve it in Chrome, then continue, or fill the form yourself.',
+  'two-factor': 'The portal asked for a sign-in code. Enter it in Chrome, then continue.',
+  'login-failed': 'Signing in with your saved login did not work. Check the saved password, or sign in yourself in Chrome.',
+  'manual-form': 'ProofLoop did not recognise this form. Fill it yourself with the manual-fill kit.',
+  'different-site': 'The portal moved to a different site. Continue there yourself with the manual-fill kit.',
+};
 const hostVisits = new Map();
 const outcomeSchema = z.object({
   outcome: z.enum(OUTCOME_STAGES),
@@ -123,8 +149,14 @@ app.get('/views/jobs/:id', (request, response) => {
   response.type('html').send(renderJob({ ...job, application_id: getApplicationForJob(job.id)?.id }));
 });
 
+app.get('/views/applications/:id/manual', (request, response) => {
+  const application = getApplication(idParameter(request.params.id));
+  if (!application) return response.status(404).json({ error: 'Application not found' });
+  response.type('html').send(renderManualKit(application, getProfile()));
+});
+
 app.get('/views/:view', (request, response) => {
-  if (!['jobs', 'review', 'applications', 'profile', 'research'].includes(request.params.view)) {
+  if (!['jobs', 'review', 'applications', 'profile', 'research', 'tracker'].includes(request.params.view)) {
     return response.status(404).json({ error: 'View not found' });
   }
   sendView(response, request.params.view);
@@ -188,6 +220,40 @@ app.delete('/api/profile/latex', (request, response) => {
   response.status(204).end();
 });
 
+// Saved logins: the passphrase and passwords are never returned or logged.
+app.get('/api/vault', (_request, response) => response.json(vaultStatus()));
+
+app.post('/api/vault/unlock', (request, response) => {
+  const status = unlockVault(String(request.body?.passphrase || ''));
+  if (isHtmx(request)) return response.type('html').send(renderVault(status));
+  response.json(status);
+});
+
+app.post('/api/vault/lock', (request, response) => {
+  lockVault();
+  if (isHtmx(request)) return response.type('html').send(renderVault(vaultStatus()));
+  response.json(vaultStatus());
+});
+
+app.post('/api/vault/reset', (request, response) => {
+  if (request.body?.confirm !== 'forget') return response.status(400).json({ error: 'Send confirm: "forget" to delete every saved login' });
+  resetVault();
+  if (isHtmx(request)) return response.type('html').send(renderVault(vaultStatus()));
+  response.json(vaultStatus());
+});
+
+app.post('/api/vault/credentials', (request, response) => {
+  const status = saveCredential(request.body?.site, request.body?.username, request.body?.password);
+  if (isHtmx(request)) return response.status(201).type('html').send(renderVault(status));
+  response.status(201).json(status);
+});
+
+app.delete('/api/vault/credentials/:id', (request, response) => {
+  const status = deleteCredential(idParameter(request.params.id));
+  if (isHtmx(request)) return response.type('html').send(renderVault(status));
+  response.json(status);
+});
+
 app.post('/api/sources', (request, response) => {
   const source = sourceSchema.parse(request.body);
   try {
@@ -198,6 +264,49 @@ app.post('/api/sources', (request, response) => {
     if (String(error.message).includes('UNIQUE')) return response.status(409).json({ error: 'That source already exists' });
     throw error;
   }
+});
+
+// Reads each company's own site (and optionally searches job platforms for a
+// role), then adds every board found as a source. One company at a time.
+app.post('/api/discover', async (request, response) => {
+  const input = discoverSchema.parse(request.body || {});
+  const companies = [...new Set(input.companies.split(/[\n,]+/).map((line) => line.trim()).filter(Boolean))];
+  if (!companies.length && !input.role) return response.status(400).json({ error: 'Enter company websites, or a role to search job platforms for' });
+  if (companies.length > 50) return response.status(400).json({ error: 'Discover at most 50 companies at a time' });
+  if (batchRunning) return response.status(429).json({ error: 'A batch is already running. Wait for it to finish.' });
+  batchRunning = true;
+  const report = { companies: [], search: null, added: [] };
+  const profile = getProfile();
+  const addBoard = (board) => {
+    const slug = normaliseSourceSlug(board.type, board.slug);
+    if (addSourceIfNew(board.type, slug)) report.added.push(`${board.type}:${slug}`);
+  };
+  try {
+    for (const company of companies) {
+      try {
+        const found = await discoverCompany(company);
+        for (const board of found.sources) addBoard(board);
+        for (const page of found.careerPages) addBoard({ type: 'careers', slug: page });
+        for (const job of found.jobs) if (job.url && job.description) upsertJob(job, rankJob(profile, job));
+        const ok = found.sources.length || found.jobs.length;
+        if (ok) resolveFailures({ stage: 'discover', target: company });
+        else recordFailure({ stage: 'discover', target: company, url: /^https?:/.test(company) ? company : `https://${company}`, reason: found.notes[0] || 'No job board or machine-readable job listings were found on this site. Look for its careers page yourself and add it.' });
+        report.companies.push({ company, boards: found.sources.length, jobs: found.jobs.length, pagesRead: found.pagesRead, notes: found.notes });
+      } catch (error) {
+        recordFailure({ stage: 'discover', target: company, reason: error.message });
+        report.companies.push({ company, error: error.message });
+      }
+    }
+    if (input.role) {
+      const found = await findBoardsBySearch(input.role, input.location);
+      for (const board of found.boards) addBoard(board);
+      report.search = { boards: found.boards.length, notes: found.notes };
+    }
+  } finally {
+    batchRunning = false;
+  }
+  if (isHtmx(request)) return response.type('html').send(renderDiscoverResult(report) + `<div id="sources-list" hx-swap-oob="innerHTML">${renderSources(listSources())}</div>`);
+  response.json(report);
 });
 
 app.delete('/api/sources/:id', (request, response) => {
@@ -225,6 +334,17 @@ app.post('/api/search', async (request, response) => {
   };
   if (isHtmx(request)) return sendView(response, 'jobs', { ...dashboardState(), searchResult: report, search });
   response.json(report);
+});
+
+app.get('/api/tracker', (_request, response) => {
+  const jobs = annotateDuplicates(listJobs());
+  response.json({ jobs: jobs.length, failures: listFailures(), bySource: jobs.reduce((counts, job) => ({ ...counts, [job.source]: (counts[job.source] || 0) + 1 }), {}) });
+});
+
+app.post('/api/failures/:id/resolve', (request, response) => {
+  resolveFailures({ id: idParameter(request.params.id) });
+  if (isHtmx(request)) return sendView(response, 'tracker');
+  response.status(204).end();
 });
 
 app.get('/api/research', (_request, response) => response.json(listResearch()));
@@ -374,6 +494,7 @@ app.post('/api/applications/:id/submit', (request, response) => {
   if (!application) return response.status(404).json({ error: 'Application not found' });
   if (application.status !== 'approved') return response.status(409).json({ error: 'Approve the application before marking it submitted' });
   const submitted = setApplicationStatus(id, 'submitted');
+  resolveFailures({ applicationId: id });
   if (isHtmx(request)) return sendView(response, 'applications');
   response.json(submitted);
 });
@@ -418,13 +539,17 @@ app.use((error, _request, response, _next) => {
     return response.status(400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? (error.field === 'project' ? 'Project ZIPs must be 20 MB or smaller' : 'CV files must be 8 MB or smaller') : error.message });
   }
   console.error(error);
-  const status = [400, 404, 409, 429, 502].includes(error.status) ? error.status : 500;
+  const status = [400, 403, 404, 409, 423, 429, 502].includes(error.status) ? error.status : 500;
   response.status(status).json({ error: error.message || 'Unexpected server error', ...(error.applicationId ? { applicationId: error.applicationId } : {}) });
 });
 
 const server = app.listen(port, '127.0.0.1', () => {
   console.log(`ProofLoop is running at http://127.0.0.1:${server.address().port}`);
 });
+
+if (process.env.PROOFLOOP_VAULT_PASSPHRASE) {
+  try { unlockVault(process.env.PROOFLOOP_VAULT_PASSPHRASE, { idleMinutes: 0 }); } catch (error) { console.error(`Saved logins stay locked: ${error.message}`); }
+}
 
 // Optional timed scans of connected boards while the app is open.
 const scanMinutes = Number(process.env.SCAN_INTERVAL_MINUTES || 0);
@@ -446,7 +571,7 @@ function dashboardState() {
   return {
     profile: getProfile(), sources: listSources(), jobs: annotateDuplicates(listJobs()), applications: listApplications(),
     metrics: getApplicationMetrics(), activity: listApplicationEvents(), resume: resumeProjectSummary(),
-    research: listResearch(), searchProvider: searchConfig().provider,
+    research: listResearch(), searchProvider: searchConfig().provider, failures: listFailures(), vault: vaultStatus(),
   };
 }
 
@@ -549,9 +674,15 @@ async function scanAllSources() {
       }
       return { source: `${source.type}:${source.slug}`, count: jobs.length };
     }));
-    return settled.map((result, index) => result.status === 'fulfilled'
-      ? result.value
-      : { source: `${sources[index].type}:${sources[index].slug}`, error: result.reason.message });
+    return settled.map((result, index) => {
+      const target = `${sources[index].type}:${sources[index].slug}`;
+      if (result.status === 'fulfilled') {
+        resolveFailures({ stage: 'scan', target });
+        return result.value;
+      }
+      recordFailure({ stage: 'scan', target, reason: result.reason.message });
+      return { source: target, error: result.reason.message };
+    });
   })();
   try {
     return await scanRunning;
@@ -565,9 +696,20 @@ function httpError(status, message, extra = {}) {
 }
 
 async function prepareApplication(job) {
+  try {
+    const application = await prepareApplicationUntracked(job);
+    resolveFailures({ stage: 'prepare', jobId: job.id });
+    return application;
+  } catch (error) {
+    if (error.status !== 409 && !error.setup) recordFailure({ stage: 'prepare', target: `${job.company}: ${job.title}`, url: job.url, jobId: job.id, reason: error.message });
+    throw error;
+  }
+}
+
+async function prepareApplicationUntracked(job) {
   if (!job.description.trim()) throw httpError(400, 'This posting has no job description. Review the original posting manually; a draft cannot be prepared.');
   const profile = getProfile();
-  if (profile.cv_text.length < 50) throw httpError(400, 'Add your CV in Profile before preparing a draft');
+  if (profile.cv_text.length < 50) throw httpError(400, 'Add your CV in Profile before preparing a draft', { setup: true });
   const existing = getApplicationForJob(job.id);
   if (existing) throw httpError(409, `This job already has a ${existing.status} application`, { applicationId: existing.id });
   const key = duplicateKey(job);
@@ -599,10 +741,16 @@ async function prepareApplication(job) {
 async function runAssist(application) {
   let result;
   try {
-    result = await assistApplication(application, getProfile(), path.join(dataDirectory, path.basename(application.pdf_path)));
+    result = await assistApplication(application, getProfile(), path.join(dataDirectory, path.basename(application.pdf_path)), { credentialFor });
   } catch (error) {
     recordApplicationEvent(application.id, 'assist_failed', 'Browser assistance failed. No submission was recorded.');
+    recordFailure({ stage: 'assist', target: `${application.company}: ${application.title}`, url: application.url, applicationId: application.id, reason: `Browser assistance failed: ${error.message}` });
     throw error;
+  }
+  if (result.paused) {
+    recordFailure({ stage: result.paused === 'login-failed' ? 'login' : 'assist', target: `${application.company}: ${application.title}`, url: application.url, applicationId: application.id, reason: PAUSE_REASONS[result.paused] || `Paused: ${result.paused}` });
+  } else {
+    resolveFailures({ stage: 'assist', applicationId: application.id });
   }
   recordApplicationEvent(application.id, result.paused ? 'assist_paused' : 'assist_opened', result.paused
     ? `Paused: ${result.paused}. No submission was recorded.`
