@@ -176,9 +176,6 @@ export function renderCvText(text) {
 export function renderAssist(result) {
   let message;
   switch (result.paused) {
-    case 'login-or-captcha':
-      message = 'Paused. Handle login or CAPTCHA yourself, then select Assisted apply again.';
-      break;
     case 'login':
       message = 'Paused at a sign-in page. Sign in yourself in Chrome, or save a login for this site, then select Assisted apply again.';
       break;
@@ -330,7 +327,7 @@ function renderProfile(state) {
           <label>Company board slug<input name="slug" placeholder="company-name" pattern="[A-Za-z0-9_-]+" required maxlength="100"></label>
           <button class="button secondary" type="submit">Add source</button>
         </form>
-        <div class="panel" id="setup-panel"><div class="panel-heading"><div><h2>Setup check</h2><p>Checks the model, LaTeX compiler, browser and search ProofLoop uses, and shows the command to fix anything missing.</p></div></div><div id="setup-result"><button type="button" class="button secondary" hx-get="/api/setup" hx-target="#setup-result" hx-swap="innerHTML" hx-disabled-elt="this">Run setup check</button></div></div>
+        <div class="panel" id="setup-panel"><div class="panel-heading"><div><h2>Setup check</h2><p>Checks the model, LaTeX compiler, browser and search ProofLoop uses, and shows the command to fix anything missing.</p></div></div><div id="setup-result"><button type="button" class="button secondary" hx-post="/api/setup" hx-target="#setup-result" hx-swap="innerHTML" hx-disabled-elt="this">Run setup check</button></div></div>
         <div class="panel" id="answers-panel"><div class="panel-heading"><div><h2>Screening answers</h2><p>Write answers to common questions once. When a form asks something similar, ProofLoop suggests your answer and fills it only after you confirm that one answer.</p></div></div>${renderAnswers(state.answers || [])}</div>
         <div class="panel" id="vault-panel"><div class="panel-heading"><div><h2>Saved logins</h2><p>Job-site logins for assisted apply, encrypted on this computer with your passphrase. ProofLoop types a login only into that exact site over https, tries once per tab, and still stops for CAPTCHAs and sign-in codes.</p></div></div>${renderVault(state.vault || { initialized: false, unlocked: false, sites: [] })}</div>
         <form id="discover-form" class="panel" hx-post="/api/discover" hx-target="#discover-result" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="#discover-form button, .nav-item">
@@ -594,5 +591,5 @@ export function renderSetup(report) {
   const tone = { ok: 'pass', warn: 'warn', missing: 'fail' };
   return `<p><strong>${report.ready ? 'Everything needed is ready.' : 'Some things are missing.'}</strong></p>
     <ul class="ats-checks">${report.checks.map((check) => `<li class="ats-${tone[check.status]}"><strong>${escapeHtml(check.label)} · ${label[check.status]}</strong><span>${escapeHtml(check.detail)}${check.fix ? `<br><code>${escapeHtml(check.fix)}</code>` : ''}</span></li>`).join('')}</ul>
-    <button type="button" class="button ghost small" hx-get="/api/setup" hx-target="#setup-result" hx-swap="innerHTML" hx-disabled-elt="this">Check again</button>`;
+    <button type="button" class="button ghost small" hx-post="/api/setup" hx-target="#setup-result" hx-swap="innerHTML" hx-disabled-elt="this">Check again</button>`;
 }

@@ -6,6 +6,15 @@ import { dataDirectory } from './db.js';
 // the same provider choice, timeouts, and error messages.
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+let structuredOutputs = true;
+
+function jsonSchemaFor(schema) {
+  try {
+    return z.toJSONSchema(schema, { io: 'input' });
+  } catch {
+    return 'json';
+  }
+}
 
 export function llmConfig(env = process.env) {
   const provider = (env.LLM_PROVIDER || 'gemini').toLowerCase();
@@ -27,11 +36,10 @@ export function providerLabel(config = llmConfig()) {
 }
 
 export class ModelError extends Error {
-  constructor(message, { code = 'model_error', retryable = false } = {}) {
+  constructor(message, { code = 'model_error' } = {}) {
     super(message);
     this.name = 'ModelError';
     this.code = code;
-    this.retryable = retryable;
   }
 }
 
@@ -55,7 +63,7 @@ export async function generateJson(prompt, schema, options = {}) {
     const fullPrompt = lastProblem
       ? `${prompt}\n\nYour previous reply could not be used (${lastProblem}). Reply again with only the JSON object.`
       : prompt;
-    const raw = await generateText(fullPrompt, { ...options, config, json: true });
+    const raw = await generateText(fullPrompt, { ...options, config, json: true, schema });
     try {
       return schema.parse(parseModelJson(raw));
     } catch (error) {
@@ -64,7 +72,7 @@ export async function generateJson(prompt, schema, options = {}) {
         : 'it was not valid JSON';
     }
   }
-  throw new ModelError(`${providerLabel(config)} returned an incomplete reply twice. Please try again or use a larger model.`, { code: 'invalid_output', retryable: true });
+  throw new ModelError(`${providerLabel(config)} returned an incomplete reply twice. Please try again or use a larger model.`, { code: 'invalid_output' });
 }
 
 export function parseModelJson(value) {
@@ -97,34 +105,40 @@ async function ollamaGenerate(prompt, config, options) {
         model: config.ollamaModel,
         prompt,
         stream: false,
-        ...(options.json ? { format: 'json' } : {}),
+        // Structured outputs: Ollama constrains the reply to the schema, which
+        // saves retries with small models. Older Ollama falls back to plain JSON.
+        ...(options.json ? { format: options.schema && structuredOutputs ? jsonSchemaFor(options.schema) : 'json' } : {}),
         options: { temperature: options.temperature ?? 0.2, num_ctx: contextSize(prompt, options.numCtx) },
       }),
       signal: AbortSignal.timeout(config.timeoutMs),
     });
   } catch (error) {
     if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
-      throw new ModelError(`Ollama timed out after ${Math.round(config.timeoutMs / 1000)} seconds. Try a smaller model or raise LLM_TIMEOUT_MS.`, { code: 'timeout', retryable: true });
+      throw new ModelError(`Ollama timed out after ${Math.round(config.timeoutMs / 1000)} seconds. Try a smaller model or raise LLM_TIMEOUT_MS.`, { code: 'timeout' });
     }
-    throw new ModelError(`Ollama is not reachable at ${config.ollamaUrl}. Start it with "ollama serve" and retry.`, { code: 'unreachable', retryable: true });
+    throw new ModelError(`Ollama is not reachable at ${config.ollamaUrl}. Start it with "ollama serve" and retry.`, { code: 'unreachable' });
   }
   const bodyText = await response.text();
+  if (response.status === 400 && options.schema && structuredOutputs && /format|schema/i.test(bodyText)) {
+    structuredOutputs = false;
+    return ollamaGenerate(prompt, config, options);
+  }
   if (!response.ok) {
     let detail = bodyText.slice(0, 240);
     try { detail = JSON.parse(bodyText).error || detail; } catch {}
     if (response.status === 404 || /not found|pull/i.test(detail)) {
       throw new ModelError(`The model "${config.ollamaModel}" is not downloaded. Run "ollama pull ${config.ollamaModel}" and retry.`, { code: 'model_missing' });
     }
-    throw new ModelError(`Ollama returned ${response.status}: ${detail}`, { code: 'http', retryable: response.status >= 500 });
+    throw new ModelError(`Ollama returned ${response.status}: ${detail}`, { code: 'http' });
   }
   let payload;
   try {
     payload = JSON.parse(bodyText);
   } catch {
-    throw new ModelError('Ollama returned an unreadable response.', { code: 'invalid_output', retryable: true });
+    throw new ModelError('Ollama returned an unreadable response.', { code: 'invalid_output' });
   }
   if (typeof payload.response !== 'string') {
-    throw new ModelError('Ollama returned no text.', { code: 'invalid_output', retryable: true });
+    throw new ModelError('Ollama returned no text.', { code: 'invalid_output' });
   }
   return payload.response;
 }
@@ -144,7 +158,7 @@ async function geminiGenerate(prompt, config) {
       throw new ModelError('Gemini CLI is not installed or is not on PATH.', { code: 'unreachable' });
     }
     if (error.timedOut) {
-      throw new ModelError(`Gemini CLI timed out after ${Math.round(config.timeoutMs / 1000)} seconds. Please try again.`, { code: 'timeout', retryable: true });
+      throw new ModelError(`Gemini CLI timed out after ${Math.round(config.timeoutMs / 1000)} seconds. Please try again.`, { code: 'timeout' });
     }
     if (/set an Auth method|authentication|not logged in/i.test(`${error.stderr || ''} ${error.message || ''}`)) {
       throw new ModelError('Gemini CLI is not authenticated. Run gemini interactively and sign in with Google, then retry.', { code: 'auth' });

@@ -39,9 +39,9 @@ function numbers(text) {
 
 /**
  * original: your master resume as text; tailored: the tailored resume as
- * text; job: { title, description }.
+ * text; job: { title, description }; letters: cover letter and message text.
  */
-export function checkResumeQuality(original, tailored, job = {}) {
+export function checkResumeQuality(original, tailored, job = {}, letters = '') {
   const base = terms(original);
   const next = terms(tailored);
   const jobText = `${job.title || ''} ${job.title || ''} ${job.description || ''}`;
@@ -64,11 +64,20 @@ export function checkResumeQuality(original, tailored, job = {}) {
   const dropped = supported.filter((key) => !next.has(key)).map((key) => jobTerms.get(key).word);
   const gaps = keywords.filter((key) => !base.has(key)).map((key) => jobTerms.get(key).word);
 
+  // Links and emails are a common way injected job text tries to steer a draft.
+  const contacts = (text) => new Set((String(text).match(/https?:\/\/[^\s)<>\]]+|[\w.+-]+@[\w-]+\.[\w.]+/gi) || []).map((value) => value.replace(/[.,]+$/, '').toLowerCase()));
+  const baseContacts = contacts(original);
+  // The cover letter and recruiter message are checked for this too.
+  const newContacts = [...contacts(`${tailored}\n${letters}`)].filter((value) => !baseContacts.has(value));
   const coverage = supported.length ? Math.round((kept.length / supported.length) * 100) : 100;
-  const penalty = addedFromJob.length * 12 + newNumbers.length * 10 + addedOther.length * 4 + dropped.length * 3;
+  const penalty = newContacts.length * 25 + addedFromJob.length * 12 + newNumbers.length * 10 + addedOther.length * 4 + dropped.length * 3;
   const score = Math.max(0, Math.min(100, 100 - penalty));
-  const status = addedFromJob.length || newNumbers.length ? 'fail' : addedOther.length || dropped.length ? 'warn' : 'pass';
+  const status = newContacts.length || addedFromJob.length || newNumbers.length ? 'fail' : addedOther.length || dropped.length ? 'warn' : 'pass';
   const checks = [
+    {
+      label: 'Links and emails', status: newContacts.length ? 'fail' : 'pass',
+      detail: newContacts.length ? `${newContacts.slice(0, 5).join(', ')}: not in your master resume. Remove unless they are yours.` : 'Only ones from your resume.',
+    },
     {
       label: 'Job keywords added without evidence', status: addedFromJob.length ? 'fail' : 'pass',
       detail: addedFromJob.length ? `${addedFromJob.slice(0, 8).join(', ')}: in the job but not in your master resume. Remove them unless they are true.` : 'None.',
@@ -90,5 +99,5 @@ export function checkResumeQuality(original, tailored, job = {}) {
       detail: gaps.length ? `The job mentions ${gaps.slice(0, 8).join(', ')}, which your resume does not. Add them only if true.` : 'None.',
     },
   ];
-  return { status, score, coverage, addedFromJob, addedOther, newNumbers, dropped, gaps, checks };
+  return { status, score, coverage, newContacts, addedFromJob, addedOther, newNumbers, dropped, gaps, checks };
 }

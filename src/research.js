@@ -66,24 +66,44 @@ export async function searchWeb(query, options = {}) {
 
 /** True for loopback, private, link-local and other non-public addresses. */
 export function isPrivateAddress(address) {
-  if (net.isIPv4(address)) {
-    const [a, b] = address.split('.').map(Number);
+  const value = String(address).toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+  if (net.isIPv4(value)) {
+    const [a, b, c] = value.split('.').map(Number);
     return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+      || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19))
+      || (a === 192 && b === 0 && (c === 0 || c === 2)) || a >= 224;
   }
-  const value = address.toLowerCase();
-  if (value.startsWith('::ffff:')) return isPrivateAddress(value.slice(7));
-  return value === '::' || value === '::1' || value.startsWith('fc') || value.startsWith('fd') || value.startsWith('fe80');
+  if (!net.isIPv6(value)) return true; // Not an address we can judge: refuse.
+  const groups = expandIPv6(value);
+  if (groups.every((group) => group === 0) || (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1)) return true;
+  // IPv4-mapped (::ffff:a.b.c.d, also written in hex), IPv4-compatible and NAT64 (64:ff9b::) embed an IPv4 address.
+  const embedded = `${groups[6] >> 8}.${groups[6] & 255}.${groups[7] >> 8}.${groups[7] & 255}`;
+  if (groups.slice(0, 5).every((group) => group === 0) && (groups[5] === 0xffff || groups[5] === 0)) return isPrivateAddress(embedded);
+  if (groups[0] === 0x64 && groups[1] === 0xff9b) return isPrivateAddress(embedded);
+  if (groups[0] === 0x2002) return isPrivateAddress(`${groups[1] >> 8}.${groups[1] & 255}.${groups[2] >> 8}.${groups[2] & 255}`);
+  return (groups[0] & 0xfe00) === 0xfc00 || (groups[0] & 0xffc0) === 0xfe80 || (groups[0] & 0xff00) === 0xff00;
 }
 
-/**
- * Reads one public web page as text. Search results are untrusted, so this
- * refuses local and private addresses (including after redirects).
- */
+function expandIPv6(value) {
+  let text = value;
+  const v4 = text.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  if (v4) {
+    const [a, b, c, d] = v4[1].split('.').map(Number);
+    text = text.slice(0, -v4[1].length) + `${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const [head, tail = ''] = text.split('::');
+  const left = head ? head.split(':') : [];
+  const right = text.includes('::') ? (tail ? tail.split(':') : []) : [];
+  const missing = 8 - left.length - right.length;
+  return [...left, ...Array(text.includes('::') ? missing : 0).fill('0'), ...right].map((group) => parseInt(group || '0', 16));
+}
+
 export async function assertPublicUrl(url, options = {}) {
   const resolve = options.lookup || ((host) => lookup(host, { all: true }));
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Only plain http(s) pages can be read');
   const host = url.hostname.replace(/^\[|\]$/g, '');
+  // Note: the address is checked here and fetch resolves it again; a DNS answer
+  // that changes in between could still reach a private address (accepted risk).
   const addresses = net.isIP(host) ? [{ address: host }] : await resolve(host);
   if (!addresses.length || addresses.some((entry) => isPrivateAddress(entry.address))) throw new Error('Refused to read a local or private address');
 }
@@ -107,19 +127,17 @@ export async function safeGet(rawUrl, options = {}) {
 }
 
 export async function fetchPage(rawUrl, options = {}) {
-  {
-    const { response, url } = await safeGet(rawUrl, options);
-    if (!response.ok) throw new Error(`The page returned ${response.status}`);
-    const type = response.headers.get('content-type') || '';
-    if (!/text\/html|text\/plain|application\/xhtml/i.test(type)) throw new Error(`Skipped a non-text page (${type.split(';')[0] || 'unknown type'})`);
-    const length = Number(response.headers.get('content-length') || 0);
-    if (length > MAX_BYTES) throw new Error('The page is too large');
-    const body = (await response.text()).slice(0, MAX_BYTES);
-    const text = /html/i.test(type)
-      ? convert(body, { wordwrap: false, selectors: [{ selector: 'a', options: { ignoreHref: true } }, { selector: 'img', format: 'skip' }, { selector: 'nav', format: 'skip' }, { selector: 'footer', format: 'skip' }] })
-      : body;
-    return { url: url.href, text: text.replace(/\n{3,}/g, '\n\n').trim().slice(0, PAGE_CHARS) };
-  }
+  const { response, url } = await safeGet(rawUrl, options);
+  if (!response.ok) throw new Error(`The page returned ${response.status}`);
+  const type = response.headers.get('content-type') || '';
+  if (!/text\/html|text\/plain|application\/xhtml/i.test(type)) throw new Error(`Skipped a non-text page (${type.split(';')[0] || 'unknown type'})`);
+  const length = Number(response.headers.get('content-length') || 0);
+  if (length > MAX_BYTES) throw new Error('The page is too large');
+  const body = (await response.text()).slice(0, MAX_BYTES);
+  const text = /html/i.test(type)
+    ? convert(body, { wordwrap: false, selectors: [{ selector: 'a', options: { ignoreHref: true } }, { selector: 'img', format: 'skip' }, { selector: 'nav', format: 'skip' }, { selector: 'footer', format: 'skip' }] })
+    : body;
+  return { url: url.href, text: text.replace(/\n{3,}/g, '\n\n').trim().slice(0, PAGE_CHARS) };
 }
 
 const planSchema = z.object({

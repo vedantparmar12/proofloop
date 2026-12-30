@@ -97,7 +97,7 @@ test('HTMX dashboard preserves edits, API behavior and explicit approval through
       }
     });`;
   child = spawn(process.execPath, ['--input-type=module', '-e', bootstrap], {
-    env: { ...process.env, DATA_DIRECTORY: directory, PORT: '0', JOBSPY_PYTHON: jobspyExecutable, PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+    env: { ...process.env, PROOFLOOP_ALLOW_LOCAL_PORTALS: '1', DATA_DIRECTORY: directory, PORT: '0', JOBSPY_PYTHON: jobspyExecutable, PATH: `${bin}${path.delimiter}${process.env.PATH}` },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
   baseUrl = await new Promise((resolve, reject) => {

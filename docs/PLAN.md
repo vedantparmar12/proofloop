@@ -141,6 +141,28 @@ Fixed after a full review of this branch:
 
 Known and accepted for now: two-step sign-ins (email page, then password page) are not automated; the vault passphrase cannot be changed or recovered (reset deletes saved logins); number warnings can flag LaTeX lengths such as `2pt`.
 
+## Security review (Dec 30, after merging #2)
+
+| Severity | Finding | Fix |
+| --- | --- | --- |
+| Critical / High (Windows) | `cross-spawn` 7.0.6 (via execa): command and argument injection when spawning on Windows | Updated to 7.1.x; `bun audit` is clean |
+| High / Moderate | `domutils` 3.x (via html-to-text): CPU and stack exhaustion on deeply nested HTML from untrusted pages | Overridden to 4.1.2 |
+| Medium | SSRF: IPv4-mapped IPv6 in hex (`[::ffff:7f00:1]`, which URLs normalise to), NAT64, 6to4 and the full link-local range passed the private-address check | Addresses are fully parsed; embedded IPv4 is checked |
+| Medium | LaTeX: `^^5c` escapes could spell a blocked command; file-reading commands (`\includegraphics`, `\lstinputlisting`, `\import`…) were allowed in model edits; TeX Live could read any file | Those are blocked in edits, and TeX runs with `openin_any=p`, `openout_any=p`, `shell_escape=f` |
+| Medium | Cross-site GETs (an `<img>` on any site) could trigger side effects such as the setup check | Requests marked cross-site or same-site by the browser are refused; setup is POST only |
+| Low | A job link from a feed could point Chrome, with your details, at this computer or your router | Assisted apply refuses loopback and private addresses (`PROOFLOOP_ALLOW_LOCAL_PORTALS=1` for tests) |
+| Low | Prompt injection in a job page could steer a draft to include a link or email | Links and emails not in your master resume are flagged in the quality check, in the resume and both letters |
+| Low | Vault used scrypt N=2^15 | New vaults use N=2^17 (OWASP); older vaults keep working |
+| Hardening | No CSP or frame protection | Strict CSP (`script-src 'self'`), `X-Frame-Options: DENY` |
+
+Checked and fine: binding to 127.0.0.1 with Host and Origin checks; ZIP import (path traversal, symlinks, sizes, lying headers); shell commands use argument arrays, never a shell; HTML output is escaped; model replies are schema-checked and the model has no tools that act. Accepted risk: the crawler checks an address before fetching, and a DNS answer that changes in between could still reach a private address.
+
+## Simplification
+
+- LaTeX drafts now take one model call (resume edits and both letters together) instead of two, so a local model reads the resume and job once.
+- Ollama gets the zod schema as a JSON Schema (structured outputs), which cuts invalid replies and retries; older Ollama falls back to plain JSON.
+- Removed unused code: the old combined login/CAPTCHA pause, the unused `retryable` flag, an unused HTTP `clear()`, an unused extensions list and the `includeCv` option. Pause messages live in one place.
+
 ## Deliberately not built
 
 - **CAPTCHA solving or bot-detection evasion.** These checks exist to stop automated use, and getting around them breaks the sites' terms. ProofLoop detects them and pauses for the person instead.

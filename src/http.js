@@ -193,7 +193,6 @@ export function createHttpClient(options = {}) {
     fetch: request,
     stats,
     setStore(next) { store = next; },
-    clear() { fresh.clear(); strikes.clear(); coolingUntil.clear(); pausedUntil.clear(); },
   };
 }
 

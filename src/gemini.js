@@ -9,8 +9,7 @@ const draftSchema = z.object({
   coverLetter: z.string().min(100).max(12000),
 });
 
-export async function createDraft(profile, job, options = {}) {
-  const includeCv = options.includeCv ?? true;
+export async function createDraft(profile, job) {
   const prompt = `You are preparing truthful, natural, ATS-friendly job application materials.
 
 Rules:
@@ -23,15 +22,11 @@ Rules:
 - Keep the recruiter message under 120 words and mention one specific, supported fit.
 
 Return only one JSON object with exactly these string fields:
-${includeCv ? `{
+{
   "tailoredCv": "complete tailored CV in Markdown",
   "recruiterMessage": "short outreach message",
   "coverLetter": "tailored cover letter"
-}` : `{
-  "recruiterMessage": "short outreach message",
-  "coverLetter": "tailored cover letter"
 }
-The CV itself is tailored separately; do not return it.`}
 
 CANDIDATE CONTACT DETAILS:
 Name: ${profile.name}
@@ -57,5 +52,5 @@ JOB DESCRIPTION:
 ${job.description.slice(0, 40000)}
 </job-description>`;
 
-  return generateJson(prompt, includeCv ? draftSchema : draftSchema.omit({ tailoredCv: true }));
+  return generateJson(prompt, draftSchema);
 }

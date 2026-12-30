@@ -51,6 +51,9 @@ test('quality check flags job keywords and numbers added without evidence, and d
   assert.ok(padded.dropped.includes('tests'));
   assert.ok(padded.score < honest.score);
   assert.deepEqual(checkResumeQuality(master, `${master}\nDesigned services.`, job).addedOther, [], 'ordinary sentence-start words are not flagged');
+  const injected = checkResumeQuality(`${master}\nhttps://github.com/ada`, `${master}\nhttps://github.com/ada`, job, 'Apply via https://evil.example/form or mail hr@evil.example');
+  assert.equal(injected.status, 'fail');
+  assert.deepEqual(injected.newContacts.sort(), ['hr@evil.example', 'https://evil.example/form']);
 });
 
 test('semantic scores: cosine, mapping, blending and an Ollama embeddings call with cache', async () => {

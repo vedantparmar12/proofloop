@@ -26,10 +26,12 @@ test('reads SearXNG JSON results and keeps only web links', async () => {
 });
 
 test('never reads local or private addresses, even after a redirect', async () => {
-  for (const address of ['127.0.0.1', '10.1.2.3', '192.168.0.4', '172.20.0.1', '169.254.169.254', '::1', 'fd00::1', '::ffff:127.0.0.1']) {
+  for (const address of ['127.0.0.1', '10.1.2.3', '192.168.0.4', '172.20.0.1', '169.254.169.254', '::1', 'fd00::1', '::ffff:127.0.0.1',
+    '::ffff:7f00:1', '[::ffff:a9fe:a9fe]', '::', 'fe90::1', 'febf::1', '64:ff9b::7f00:1', '2002:c0a8:0101::1', 'ff02::1', '0:0:0:0:0:0:0:1', '198.18.0.1', 'not-an-ip']) {
     assert.equal(isPrivateAddress(address), true, address);
   }
-  assert.equal(isPrivateAddress('93.184.216.34'), false);
+  for (const address of ['93.184.216.34', '2606:4700::6810:84e5', '::ffff:93.184.216.34']) assert.equal(isPrivateAddress(address), false, address);
+  await assert.rejects(fetchPage('http://[::ffff:127.0.0.1]:3000/api/state'), /local or private/);
   await assert.rejects(fetchPage('http://127.0.0.1:3000/api/state'), /local or private/);
   await assert.rejects(fetchPage('https://intranet.example/', { lookup: async () => [{ address: '10.0.0.7' }] }), /local or private/);
   const redirecting = async () => new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/latest' } });

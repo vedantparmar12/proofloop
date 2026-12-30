@@ -67,3 +67,14 @@ test('sizes the Ollama context to the prompt so instructions are not cut off', a
   await generateText('y'.repeat(60000), { config, fetch });
   assert.ok(calls[0].body.options.num_ctx >= 60000 / 3);
 });
+
+test('asks Ollama for schema-constrained JSON, and falls back to plain JSON on older Ollama', async () => {
+  const schema = z.object({ answer: z.string() });
+  const modern = fakeFetch([{ body: { response: '{"answer":"yes"}' } }]);
+  await generateJson('q', schema, { config, fetch: modern.fetch });
+  assert.equal(modern.calls[0].body.format.type, 'object');
+  assert.deepEqual(modern.calls[0].body.format.required, ['answer']);
+  const old = fakeFetch([{ status: 400, body: { error: 'invalid format: expected "json"' } }, { body: { response: '{"answer":"ok"}' } }]);
+  assert.deepEqual(await generateJson('q', schema, { config, fetch: old.fetch }), { answer: 'ok' });
+  assert.equal(old.calls[1].body.format, 'json');
+});
