@@ -17,6 +17,7 @@ let submissions = 0;
 let visits = 0;
 let uploads = 0;
 const signIns = [];
+const identifierSteps = [];
 const server = createServer(async (request, response) => {
   if (request.url === '/submit') submissions += 1;
   if (request.url === '/observe') {
@@ -39,6 +40,42 @@ const server = createServer(async (request, response) => {
       response.writeHead(302, { location: '/secure' }).end();
     }
     return;
+  }
+  // Two-step sign-in: email first, then the password on the next page.
+  const twoStepCookie = /two=ok/.test(request.headers.cookie || '');
+  if (['/two-step', '/two-step-code', '/two-step-elsewhere', '/two-step-typed'].includes(request.url) && !twoStepCookie) {
+    const next = { '/two-step-code': '/two-step/code', '/two-step-elsewhere': `http://localhost:${server.address().port}/two-step/next` }[request.url] || '/two-step/next';
+    response.setHeader('content-type', 'text/html');
+    return response.end(`<!doctype html><title>Sign in</title><form action="${next}" method="post"><h1>Sign in to Acme Careers</h1>
+      <input name="email" type="email" autocomplete="username"${request.url === '/two-step-typed' ? ' value="someone.else@example.com"' : ''}>
+      <label><input type="checkbox" name="remember"> Remember me</label><button type="submit">Next</button></form>`);
+  }
+  if (request.url === '/two-step-new') {
+    response.setHeader('content-type', 'text/html');
+    return response.end('<!doctype html><form action="/two-step/next" method="post"><h1>Create your account</h1><input name="email" type="email"><button type="submit">Continue</button></form>');
+  }
+  if (request.method === 'POST' && ['/two-step/next', '/two-step/code'].includes(request.url)) {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    const email = new URLSearchParams(body).get('email') || '';
+    identifierSteps.push(email);
+    response.setHeader('content-type', 'text/html');
+    if (request.url === '/two-step/code') return response.end('<!doctype html><form><label>Code we sent you<input name="otp" autocomplete="one-time-code"></label><button>Verify</button></form>');
+    return response.end(`<!doctype html><title>Sign in</title><form action="/two-step/session" method="post"><p>Enter your password</p>
+      <input type="hidden" name="email" value="${email.replace(/[^a-z0-9@._+-]/gi, '')}"><input name="password" type="password" autocomplete="current-password"><button type="submit">Sign in</button></form>`);
+  }
+  if (request.method === 'POST' && request.url === '/two-step/session') {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    const form = new URLSearchParams(body);
+    signIns.push(form.get('email'));
+    const ok = form.get('email') === 'ada@example.com' && form.get('password') === 'right-password';
+    response.writeHead(302, ok ? { 'set-cookie': 'two=ok; Path=/', location: '/two-step/welcome' } : { location: '/two-step' }).end();
+    return;
+  }
+  if (request.url === '/two-step/welcome') {
+    response.setHeader('content-type', 'text/html');
+    return response.end('<!doctype html><p>Welcome back</p>');
   }
   if (request.url === '/questions') {
     visits += 1;
@@ -179,6 +216,45 @@ test('signs in with the saved login for that site, returns to the posting and fi
   const credentialFor = (url) => (new URL(url).hostname === '127.0.0.1' ? { username: 'ada@example.com', password: 'right-password' } : null);
   const observed = once(observations, 'upload', { signal: AbortSignal.timeout(15000) });
   const result = await assistApplication({ ...application, id: 42, url: `${baseUrl}/secure` }, profile, pdfPath, { headless: true, credentialFor });
+  assert.equal(result.paused, null);
+  assert.equal(result.signedIn, true);
+  assert.equal(result.cvAttached, true);
+  await observed;
+  assert.equal(submissions, 0, 'signing in never submits the application');
+});
+
+test('two-step sign-in: without a saved login it pauses, and nothing is typed', async () => {
+  const result = await assistApplication({ ...application, id: 50, url: `${baseUrl}/two-step` }, profile, pdfPath, { headless: true });
+  assert.equal(result.paused, 'login');
+  assert.equal(identifierSteps.length, 0);
+});
+
+test('two-step sign-in: a wrong password is tried once, then pauses', async () => {
+  const credentialFor = (url) => (new URL(url).hostname === '127.0.0.1' ? { username: 'ada@example.com', password: 'wrong' } : null);
+  const item = { ...application, id: 51, url: `${baseUrl}/two-step` };
+  const before = signIns.length;
+  assert.equal((await assistApplication(item, profile, pdfPath, { headless: true, credentialFor })).paused, 'login-failed');
+  assert.equal((await assistApplication(item, profile, pdfPath, { headless: true, credentialFor })).paused, 'login-failed');
+  assert.equal(signIns.length, before + 1, 'never retried in a loop');
+  assert.deepEqual(identifierSteps, ['ada@example.com']);
+});
+
+test('two-step sign-in: stops for a sign-in code, a move to another site, a different typed account and new-account forms', async () => {
+  const credentialFor = () => ({ username: 'ada@example.com', password: 'right-password' });
+  const before = signIns.length;
+  const run = (id, route) => assistApplication({ ...application, id, url: `${baseUrl}/${route}` }, profile, pdfPath, { headless: true, credentialFor });
+  const code = await run(52, 'two-step-code');
+  assert.equal(code.paused, 'two-factor');
+  assert.equal((await run(53, 'two-step-elsewhere')).paused, 'different-site');
+  assert.equal((await run(54, 'two-step-typed')).paused, 'login', 'an account the person typed is left alone');
+  assert.equal((await run(55, 'two-step-new')).paused, 'manual-form', 'a create-account step is not treated as a sign-in');
+  assert.equal(signIns.length, before, 'no password was sent in any of these');
+});
+
+test('two-step sign-in: enters the email, presses Next, fills the password, then fills the posting', async () => {
+  const credentialFor = (url) => (new URL(url).hostname === '127.0.0.1' ? { username: 'ada@example.com', password: 'right-password' } : null);
+  const observed = once(observations, 'upload', { signal: AbortSignal.timeout(20000) });
+  const result = await assistApplication({ ...application, id: 56, url: `${baseUrl}/two-step` }, profile, pdfPath, { headless: true, credentialFor });
   assert.equal(result.paused, null);
   assert.equal(result.signedIn, true);
   assert.equal(result.cvAttached, true);

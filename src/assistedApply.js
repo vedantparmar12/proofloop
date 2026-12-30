@@ -42,6 +42,27 @@ async function fillApplication(application, profile, pdfPath, options) {
   const blocked = await waitOutChallenge(page, options);
   if (blocked) return { ...result, ...blocked };
 
+  // Two-step sign-in (email on one page, password on the next): enter the
+  // saved username, press Next, and carry on below once the password shows.
+  const identifier = await firstVisible(page, ['input[type="password"]']) ? null : await identifierStep(page);
+  if (identifier) {
+    const credential = options.credentialFor?.(page.url());
+    if (!credential) return { ...result, paused: 'login' };
+    if (session.loginTried || session.identifierTried) return { ...result, paused: 'login-failed' };
+    const typed = await identifier.field.inputValue();
+    // Something already typed for another account is the person's choice; leave it.
+    if (typed && typed.trim().toLowerCase() !== credential.username.trim().toLowerCase()) return { ...result, paused: 'login' };
+    session.identifierTried = true;
+    if (!typed) await identifier.field.fill(credential.username);
+    await identifier.next.click();
+    const step = await waitForPasswordStep(page);
+    if (new URL(page.url()).origin !== session.origin) return { ...result, paused: 'different-site' };
+    const afterNext = await waitOutChallenge(page, options);
+    if (afterNext) return { ...result, ...afterNext };
+    // No password field (a sign-in link sent by email, a passkey, an error): the person finishes it.
+    if (!step && !await firstVisible(page, ['input[type="password"]'])) return { ...result, paused: 'login' };
+  }
+
   // A sign-in page: use the saved login for this exact site, once per tab.
   if (await firstVisible(page, ['input[type="password"]'])) {
     const credential = options.credentialFor?.(page.url());
@@ -55,7 +76,8 @@ async function fillApplication(application, profile, pdfPath, options) {
     if (new URL(page.url()).origin !== session.origin) return { ...result, paused: 'different-site' };
     const afterSignIn = await waitOutChallenge(page, options);
     if (afterSignIn) return { ...result, ...afterSignIn };
-    if (await firstVisible(page, ['input[type="password"]'])) return { ...result, paused: 'login-failed' };
+    // Still on a sign-in step (the password page, or back at the email step): it did not work.
+    if (await firstVisible(page, ['input[type="password"]']) || await identifierStep(page)) return { ...result, paused: 'login-failed' };
     result.signedIn = true;
     // Sites often land on an account page after sign-in; go back to the posting.
     if (page.url() !== url.href) await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -260,14 +282,62 @@ async function looksLikeSignUp(page) {
     && !/forgot (your )?password|sign in|log in/i.test(text);
 }
 
+const IDENTIFIER_SELECTORS = [
+  'input[autocomplete="username" i]', 'input[autocomplete="email" i]', 'input[type="email"]',
+  'input[name*="user" i]', 'input[name*="email" i]', 'input[name*="login" i]', 'input[id*="user" i]', 'input[id*="email" i]',
+];
+
+/**
+ * The first step of a two-step sign-in: a form with one visible text field
+ * (an email or username), no file uploads, and sign-in wording. Returns the
+ * field and its Next button, or null.
+ */
+async function identifierStep(page) {
+  const field = await firstVisible(page, IDENTIFIER_SELECTORS);
+  if (!field || !await field.isEditable()) return null;
+  const form = field.locator('xpath=ancestor::form[1]');
+  if (!await form.count()) return null;
+  const shape = await form.evaluate((element) => {
+    const visible = (input) => input.offsetParent !== null || input.getClientRects().length > 0;
+    const text = Array.from(element.querySelectorAll('input:not([type]), input[type="text"], input[type="email"], input[type="tel"], input[type="number"], textarea, select')).filter(visible);
+    return { fields: text.length, files: element.querySelectorAll('input[type="file"]').length };
+  });
+  if (shape.fields !== 1 || shape.files) return null;
+  const buttons = form.locator('button[type="submit"], input[type="submit"], button:not([type])');
+  let next = null;
+  let label = '';
+  for (let index = 0; index < await buttons.count() && !next; index += 1) {
+    const button = buttons.nth(index);
+    if (!await button.isVisible()) continue;
+    next = button;
+    label = `${await button.innerText().catch(() => '')} ${await button.getAttribute('value') || ''}`;
+  }
+  if (!next || !/\b(next|continue|sign\s?in|log\s?in)\b/i.test(label)) return null;
+  // Go by the step's own heading: "Sign in" pages often link to "Create an account".
+  const heading = await form.evaluate((element) => (element.querySelector('h1, h2, legend') || document.querySelector('h1, h2'))?.textContent || '');
+  if (/create (an |your )?account|sign up|register|join/i.test(heading)) return null;
+  if (!/\b(sign|log)\s?(in|on)\b/i.test(`${heading} ${label} ${await page.title().catch(() => '')}`)) return null;
+  return { field, next };
+}
+
+// After Next, wait for the password field (or a check) to appear.
+async function waitForPasswordStep(page, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  await page.waitForLoadState('domcontentloaded', { timeout: timeoutMs }).catch(() => {});
+  while (Date.now() < deadline) {
+    if (page.isClosed()) return false;
+    if (await firstVisible(page, ['input[type="password"]'])) return true;
+    if (await detectChallenge(page)) return false;
+    await page.waitForTimeout(250);
+  }
+  return false;
+}
+
 async function signIn(page, credential) {
   const password = await firstVisible(page, ['input[type="password"]']);
   const form = password.locator('xpath=ancestor::form[1]');
   const scope = await form.count() ? form : page.locator('body');
-  const users = scope.locator([
-    'input[autocomplete="username" i]', 'input[autocomplete="email" i]', 'input[type="email"]',
-    'input[name*="user" i]', 'input[name*="email" i]', 'input[name*="login" i]', 'input[id*="user" i]', 'input[id*="email" i]',
-  ].join(','));
+  const users = scope.locator(IDENTIFIER_SELECTORS.join(','));
   let user = null;
   for (let index = 0; index < await users.count(); index += 1) {
     const field = users.nth(index);

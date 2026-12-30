@@ -180,7 +180,7 @@ Run a local [SearXNG](https://docs.searxng.org) with its JSON format enabled and
 ### Wider discovery, saved logins and the tracker
 
 - **Discover career sites** (Profile & sources): paste company websites, one per line. ProofLoop reads each site politely (robots.txt, a pause between requests, a few pages per company), finds its job platform, including **Workday**, or reads schema.org job listings from its careers page, and adds everything as sources. With web search set up, enter a role to find company boards on each platform.
-- **Saved logins** (Profile & sources): create a vault with a passphrase, then save logins per site. They are encrypted on your computer. Assisted apply signs in only on that exact site over https, tries once, and still stops for CAPTCHAs and codes. LinkedIn and Indeed forbid automated sign-in, so don't save logins for them.
+- **Saved logins** (Profile & sources): create a vault with a passphrase, then save logins per site. They are encrypted on your computer. Assisted apply signs in only on that exact site over https, tries once, and still stops for CAPTCHAs and codes. It also handles sign-ins that ask for the email first and the password on the next page, on the same site only. LinkedIn and Indeed forbid automated sign-in, so don't save logins for them.
 - **Tracker**: every job found and its stage, plus every failed or paused link with the reason. **Fill manually** opens a kit with the link, your details, the cover letter and the tailored CV, ready to copy or upload.
 
 ### Quality, matching, answers and analytics
