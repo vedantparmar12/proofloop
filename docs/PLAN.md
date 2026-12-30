@@ -139,7 +139,7 @@ Fixed after a full review of this branch:
 | A second Scan within 5 minutes could show cached results | The in-memory cache lasts 1 minute; ETags keep refreshes cheap |
 | A Chrome profile left locked after a crash gave a raw error | Clear messages for a locked profile or missing Chrome; `PROOFLOOP_BROWSER_CHANNEL` allows Chromium |
 
-Known and accepted for now: two-step sign-ins (email page, then password page) are not automated; the vault passphrase cannot be changed or recovered (reset deletes saved logins); number warnings can flag LaTeX lengths such as `2pt`.
+Known and accepted for now: the vault passphrase cannot be changed or recovered (reset deletes saved logins); number warnings can flag LaTeX lengths such as `2pt`.
 
 ## Security review (Dec 30, after merging #2)
 
@@ -170,6 +170,14 @@ Checked and fine: binding to 127.0.0.1 with Host and Origin checks; ZIP import (
 - `src/edits.js`: on save, changed paragraphs are paired with their closest original (word overlap of at least 0.3) and the 8 most recent pairs are kept in SQLite. Drafts include them as style examples, marked as style only and not facts.
 - `src/importer.js`: an RFC 4180 CSV reader, header aliases (Employer, Role, Position, Status, Board and more), day-first dates, a 2 MB and 2000-row limit, non-http links dropped, future dates refused. Imports run in one transaction, are keyed by a hash of each row so a second import adds nothing, and record no draft or submit events that did not happen. Without a date the submission date stays empty.
 - Edge cases: an edit that rebuilds badly is not learned (learning runs after the save succeeds); a fact check result is cleared when the draft changes; imported rows have no CV link and no match score, and analytics show them as "Imported" and "Not scored".
+
+## Two-step sign-ins
+
+Many sites ask for the email first and the password on the next page. Assisted apply now handles this with a saved login for that site:
+
+- It treats a page as the email step only when a form has one visible text field (email or username), no file uploads, a Next, Continue or Sign in button, and a sign-in heading or title. A heading such as "Create your account" is never treated as a sign-in.
+- It types the saved username (or keeps it if you already typed the same one), presses Next once, and waits up to 10 seconds for the password field, then signs in as before.
+- It stops for you when: no login is saved for the site, you typed a different account, the next page is on another site (single sign-on), a sign-in code or CAPTCHA shows, no password field appears (for example a sign-in link sent by email, or a passkey), or the password was wrong (tried once, never in a loop).
 
 ## Deliberately not built
 
