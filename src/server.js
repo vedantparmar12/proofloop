@@ -32,7 +32,7 @@ import {
   updateProfile,
   upsertJob,
 } from './db.js';
-import { scanSource } from './connectors.js';
+import { SOURCE_TYPES, scanSource } from './connectors.js';
 import { jobspySearchSchema, searchJobspy } from './jobspy.js';
 import { rankJob } from './matcher.js';
 import { createDraft } from './gemini.js';
@@ -43,7 +43,8 @@ import { compileLatex, importLatexProject, latexToText, tailorLatexProject } fro
 import { llmConfig, providerLabel } from './llm.js';
 import { readZip, writeZip } from './zip.js';
 import { runResearch, searchConfig } from './research.js';
-import { renderView, renderJobs, renderSources, renderDraft, renderJob, renderCvText, renderAssist, renderCounts, renderActivity, renderLatexStatus, renderResearchRun } from './views.js';
+import { BATCH_LIMIT, annotateDuplicates, assistQueue, duplicateKey, pickJobsToPrepare, prepareBatch } from './queue.js';
+import { renderView, renderJobs, renderSources, renderDraft, renderJob, renderCvText, renderAssist, renderCounts, renderActivity, renderLatexStatus, renderResearchRun, renderQueueResult } from './views.js';
 
 const require = createRequire(import.meta.url);
 const port = Number(process.env.PORT || 3000);
@@ -62,7 +63,7 @@ const profileSchema = z.object({
   minMatch: z.number().int().min(0).max(100).default(60),
 });
 const sourceSchema = z.object({
-  type: z.enum(['greenhouse', 'lever']),
+  type: z.enum(SOURCE_TYPES),
   slug: z.string().trim().regex(/^[a-zA-Z0-9_-]{1,100}$/),
 });
 const draftSchema = z.object({
@@ -75,6 +76,11 @@ const researchSchema = z.object({
   jobId: z.coerce.number().int().positive().optional(),
 });
 let researchRunning = false;
+let batchRunning = false;
+let scanRunning = null;
+let lastScheduledScan = null;
+const preparing = new Set();
+const hostVisits = new Map();
 const outcomeSchema = z.object({
   outcome: z.enum(OUTCOME_STAGES),
   detail: z.string().trim().max(500).default(''),
@@ -124,7 +130,7 @@ app.get('/views/:view', (request, response) => {
   sendView(response, request.params.view);
 });
 
-app.get('/api/health', (_request, response) => response.json({ ok: true, model: providerLabel(llmConfig()) }));
+app.get('/api/health', (_request, response) => response.json({ ok: true, model: providerLabel(llmConfig()), search: searchConfig().provider, lastScheduledScan }));
 app.get('/api/state', (_request, response) => response.json(dashboardState()));
 app.get('/api/activity', (request, response) => {
   const before = request.query.before === undefined ? null : z.coerce.number().int().positive().safe().parse(request.query.before);
@@ -203,18 +209,7 @@ app.delete('/api/sources/:id', (request, response) => {
 app.post('/api/scan', async (request, response) => {
   const sources = listSources().filter((source) => source.active);
   if (!sources.length) return response.status(400).json({ error: 'Add a Greenhouse or Lever source first' });
-  const profile = getProfile();
-  const settled = await Promise.allSettled(sources.map(async (source) => {
-    const jobs = await scanSource(source);
-    for (const job of jobs) {
-      if (!job.url || !job.description) continue;
-      upsertJob(job, rankJob(profile, job));
-    }
-    return { source: `${source.type}:${source.slug}`, count: jobs.length };
-  }));
-  const results = settled.map((result, index) => result.status === 'fulfilled'
-    ? result.value
-    : { source: `${sources[index].type}:${sources[index].slug}`, error: result.reason.message });
+  const results = await scanAllSources();
   if (isHtmx(request)) return sendView(response, 'jobs', { ...dashboardState(), scanResults: results });
   response.json({ results });
 });
@@ -255,34 +250,61 @@ app.post('/api/research', async (request, response) => {
 });
 
 app.post('/api/jobs/:id/prepare', async (request, response) => {
-  const jobId = idParameter(request.params.id);
-  const job = getJob(jobId);
+  const job = getJob(idParameter(request.params.id));
   if (!job) return response.status(404).json({ error: 'Job not found' });
-  if (!job.description.trim()) return response.status(400).json({ error: 'This posting has no job description. Review the original posting manually; a draft cannot be prepared.' });
-  const profile = getProfile();
-  if (profile.cv_text.length < 50) return response.status(400).json({ error: 'Add your CV in Profile before preparing a draft' });
-  const existing = getApplicationForJob(jobId);
-  if (existing) return response.status(409).json({ error: `This job already has a ${existing.status} application`, applicationId: existing.id });
-  const stored = getResumeProject();
-  let application;
-  if (stored) {
-    const project = loadResumeProject(stored);
-    const letters = await createDraft(profile, job, { includeCv: false });
-    const tailored = await tailorLatexProject(project, profile, job);
-    const base = randomUUID();
-    const artifacts = await saveLatexArtifacts(base, tailored, project.mainFile);
-    const atsCheck = await inspectCvPdf(artifacts.pdfPath, profile);
-    application = createApplication(jobId, { ...letters, tailoredCv: tailored.source }, path.basename(artifacts.pdfPath), atsCheck, {
-      zipPath: path.basename(artifacts.zipPath), report: artifacts.report,
-    });
-  } else {
-    const draft = await createDraft(profile, job);
-    const pdfPath = await createCvPdf(draft.tailoredCv, `${randomUUID()}.pdf`);
-    const atsCheck = await inspectCvPdf(pdfPath, profile);
-    application = createApplication(jobId, draft, path.basename(pdfPath), atsCheck);
-  }
+  const application = await prepareApplication(job);
   if (isHtmx(request)) return sendView(response.status(201), 'review');
   response.status(201).json(application);
+});
+
+app.post('/api/batch/prepare', async (request, response) => {
+  const input = z.object({
+    limit: z.coerce.number().int().min(1).max(BATCH_LIMIT).default(5),
+    minScore: z.coerce.number().int().min(0).max(100).optional(),
+  }).parse(request.body || {});
+  if (batchRunning) return response.status(429).json({ error: 'A batch is already running. Wait for it to finish.' });
+  batchRunning = true;
+  let result;
+  try {
+    const jobs = pickJobsToPrepare(listJobs(), { minScore: input.minScore ?? getProfile().min_match, limit: input.limit });
+    result = { considered: jobs.length, ...await prepareBatch(jobs, prepareApplication) };
+  } finally {
+    batchRunning = false;
+  }
+  if (isHtmx(request)) return sendView(response, 'review', { ...dashboardState(), batchResult: result });
+  response.json(result);
+});
+
+app.post('/api/batch/approve', (request, response) => {
+  const raw = request.body?.ids;
+  const ids = z.array(z.coerce.number().int().positive()).min(1).max(50).parse(Array.isArray(raw) ? raw : raw === undefined ? [] : [raw]);
+  const approved = [];
+  const skipped = [];
+  for (const id of ids) {
+    const application = getApplication(id);
+    if (application?.status === 'draft') approved.push(setApplicationStatus(id, 'approved').id);
+    else skipped.push(id);
+  }
+  if (isHtmx(request)) return sendView(response, 'applications');
+  response.json({ approved, skipped });
+});
+
+app.post('/api/batch/assist', async (request, response) => {
+  const raw = request.body?.ids;
+  const ids = raw === undefined ? null : z.array(z.coerce.number().int().positive()).max(50).parse(Array.isArray(raw) ? raw : [raw]);
+  const queue = listApplications().filter((item) => item.status === 'approved' && (!ids || ids.includes(item.id)))
+    .sort((a, b) => a.id - b.id);
+  if (!queue.length) return response.status(400).json({ error: 'There are no approved applications to open' });
+  if (batchRunning) return response.status(429).json({ error: 'A batch is already running. Wait for it to finish.' });
+  batchRunning = true;
+  let result;
+  try {
+    result = await assistQueue(queue, runAssist, { hostDelayMs: Number(process.env.ASSIST_HOST_DELAY_MS ?? 15000), lastVisit: hostVisits });
+  } finally {
+    batchRunning = false;
+  }
+  if (isHtmx(request)) return response.type('html').send(renderQueueResult(result) + `<div id="activity-list" hx-swap-oob="innerHTML">${renderActivity(listApplicationEvents())}</div>`);
+  response.json(result);
 });
 
 app.post('/api/jobs/:id/skip', (request, response) => {
@@ -341,16 +363,7 @@ app.post('/api/applications/:id/assist', async (request, response) => {
   const application = getApplication(id);
   if (!application) return response.status(404).json({ error: 'Application not found' });
   if (application.status !== 'approved') return response.status(409).json({ error: 'Approve the application before using assisted apply' });
-  let result;
-  try {
-    result = await assistApplication(application, getProfile(), path.join(dataDirectory, path.basename(application.pdf_path)));
-  } catch (error) {
-    recordApplicationEvent(id, 'assist_failed', 'Browser assistance failed. No submission was recorded.');
-    throw error;
-  }
-  recordApplicationEvent(id, result.paused ? 'assist_paused' : 'assist_opened', result.paused
-    ? `Paused: ${result.paused}. No submission was recorded.`
-    : `${result.filledFields} fields filled; ${result.cvAttached ? 'CV attached' : 'no new attachment'}. Submission remains manual.`);
+  const result = await runAssist(application);
   if (isHtmx(request)) return response.type('html').send(renderAssist(result) + `<div id="activity-list" hx-swap-oob="innerHTML">${renderActivity(listApplicationEvents())}</div>`);
   response.json(result);
 });
@@ -405,16 +418,33 @@ app.use((error, _request, response, _next) => {
     return response.status(400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? (error.field === 'project' ? 'Project ZIPs must be 20 MB or smaller' : 'CV files must be 8 MB or smaller') : error.message });
   }
   console.error(error);
-  response.status([400, 429].includes(error.status) ? error.status : 500).json({ error: error.message || 'Unexpected server error' });
+  const status = [400, 404, 409, 429, 502].includes(error.status) ? error.status : 500;
+  response.status(status).json({ error: error.message || 'Unexpected server error', ...(error.applicationId ? { applicationId: error.applicationId } : {}) });
 });
 
 const server = app.listen(port, '127.0.0.1', () => {
   console.log(`ProofLoop is running at http://127.0.0.1:${server.address().port}`);
 });
 
+// Optional timed scans of connected boards while the app is open.
+const scanMinutes = Number(process.env.SCAN_INTERVAL_MINUTES || 0);
+if (scanMinutes > 0) {
+  const minutes = Math.max(30, scanMinutes);
+  const timer = setInterval(async () => {
+    if (!listSources().some((source) => source.active)) return;
+    try {
+      lastScheduledScan = { at: new Date().toISOString(), results: await scanAllSources() };
+    } catch (error) {
+      lastScheduledScan = { at: new Date().toISOString(), error: error.message };
+    }
+  }, minutes * 60000);
+  timer.unref();
+  console.log(`Scanning connected boards every ${minutes} minutes while ProofLoop is running.`);
+}
+
 function dashboardState() {
   return {
-    profile: getProfile(), sources: listSources(), jobs: listJobs(), applications: listApplications(),
+    profile: getProfile(), sources: listSources(), jobs: annotateDuplicates(listJobs()), applications: listApplications(),
     metrics: getApplicationMetrics(), activity: listApplicationEvents(), resume: resumeProjectSummary(),
     research: listResearch(), searchProvider: searchConfig().provider,
   };
@@ -503,4 +533,79 @@ async function rebuildCv(application, tailoredCv) {
 
 function parseJson(value) {
   try { return value ? JSON.parse(value) : null; } catch { return null; }
+}
+
+// One scan at a time, whether a person or the timer asked for it.
+async function scanAllSources() {
+  if (scanRunning) return scanRunning;
+  scanRunning = (async () => {
+    const sources = listSources().filter((source) => source.active);
+    const profile = getProfile();
+    const settled = await Promise.allSettled(sources.map(async (source) => {
+      const jobs = await scanSource(source);
+      for (const job of jobs) {
+        if (!job.url || !job.description) continue;
+        upsertJob(job, rankJob(profile, job));
+      }
+      return { source: `${source.type}:${source.slug}`, count: jobs.length };
+    }));
+    return settled.map((result, index) => result.status === 'fulfilled'
+      ? result.value
+      : { source: `${sources[index].type}:${sources[index].slug}`, error: result.reason.message });
+  })();
+  try {
+    return await scanRunning;
+  } finally {
+    scanRunning = null;
+  }
+}
+
+function httpError(status, message, extra = {}) {
+  return Object.assign(new Error(message), { status, ...extra });
+}
+
+async function prepareApplication(job) {
+  if (!job.description.trim()) throw httpError(400, 'This posting has no job description. Review the original posting manually; a draft cannot be prepared.');
+  const profile = getProfile();
+  if (profile.cv_text.length < 50) throw httpError(400, 'Add your CV in Profile before preparing a draft');
+  const existing = getApplicationForJob(job.id);
+  if (existing) throw httpError(409, `This job already has a ${existing.status} application`, { applicationId: existing.id });
+  const key = duplicateKey(job);
+  const twin = listJobs().find((other) => other.id !== job.id && other.application_id && duplicateKey(other) === key);
+  if (twin) throw httpError(409, `You already have a ${twin.application_status} application for what looks like the same role (${twin.company}, ${twin.title}, from ${twin.source})`, { applicationId: twin.application_id });
+  if (preparing.has(job.id)) throw httpError(409, 'This job is already being prepared');
+  preparing.add(job.id);
+  try {
+    const stored = getResumeProject();
+    if (stored) {
+      const project = loadResumeProject(stored);
+      const letters = await createDraft(profile, job, { includeCv: false });
+      const tailored = await tailorLatexProject(project, profile, job);
+      const artifacts = await saveLatexArtifacts(randomUUID(), tailored, project.mainFile);
+      const atsCheck = await inspectCvPdf(artifacts.pdfPath, profile);
+      return createApplication(job.id, { ...letters, tailoredCv: tailored.source }, path.basename(artifacts.pdfPath), atsCheck, {
+        zipPath: path.basename(artifacts.zipPath), report: artifacts.report,
+      });
+    }
+    const draft = await createDraft(profile, job);
+    const pdfPath = await createCvPdf(draft.tailoredCv, `${randomUUID()}.pdf`);
+    const atsCheck = await inspectCvPdf(pdfPath, profile);
+    return createApplication(job.id, draft, path.basename(pdfPath), atsCheck);
+  } finally {
+    preparing.delete(job.id);
+  }
+}
+
+async function runAssist(application) {
+  let result;
+  try {
+    result = await assistApplication(application, getProfile(), path.join(dataDirectory, path.basename(application.pdf_path)));
+  } catch (error) {
+    recordApplicationEvent(application.id, 'assist_failed', 'Browser assistance failed. No submission was recorded.');
+    throw error;
+  }
+  recordApplicationEvent(application.id, result.paused ? 'assist_paused' : 'assist_opened', result.paused
+    ? `Paused: ${result.paused}. No submission was recorded.`
+    : `${result.filledFields} fields filled; ${result.cvAttached ? 'CV attached' : 'no new attachment'}. Submission remains manual.`);
+  return result;
 }

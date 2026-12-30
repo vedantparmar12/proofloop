@@ -26,7 +26,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS sources (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    type TEXT NOT NULL CHECK (type IN ('greenhouse', 'lever')),
+    type TEXT NOT NULL CHECK (type IN ('greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters')),
     slug TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -71,6 +71,23 @@ try {
   const applicationColumns = db.prepare('PRAGMA table_info(applications)').all();
   if (!applicationColumns.some((column) => column.name === 'ats_check')) {
     db.exec("ALTER TABLE applications ADD COLUMN ats_check TEXT NOT NULL DEFAULT ''");
+  }
+  // Older databases only allowed Greenhouse and Lever sources; rebuild that CHECK.
+  const sourceSchema = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sources'").get()?.sql || '';
+  if (!sourceSchema.includes("'ashby'")) {
+    db.exec(`
+      CREATE TABLE sources_migrated (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT NOT NULL CHECK (type IN ('greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters')),
+        slug TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(type, slug)
+      );
+      INSERT INTO sources_migrated (id, type, slug, active, created_at) SELECT id, type, slug, active, created_at FROM sources;
+      DROP TABLE sources;
+      ALTER TABLE sources_migrated RENAME TO sources;
+    `);
   }
   // LaTeX resumes: the tailored .tex lives in tailored_cv and the project ZIP on disk.
   if (!applicationColumns.some((column) => column.name === 'cv_format')) {

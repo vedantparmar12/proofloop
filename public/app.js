@@ -4,7 +4,8 @@ const dialog = document.querySelector('#job-dialog');
 for (const name of ['input', 'change']) {
   document.body.addEventListener(name, (event) => {
     const form = event.target.closest('[data-editor]');
-    if (form) form.dataset.dirty = 'true';
+    // The Reviewed tick belongs to batch approval, not to the draft's text.
+    if (form && !event.target.matches('.batch-check')) form.dataset.dirty = 'true';
     if (event.target.name === 'minMatch') {
       document.querySelector('#match-value').textContent = `${event.target.value}%`;
     }

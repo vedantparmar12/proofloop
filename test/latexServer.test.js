@@ -97,9 +97,9 @@ afterAll(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-function addJob(id) {
+function addJob(id, { source = 'lever', company = 'Example', title = 'Backend Engineer' } = {}) {
   return db.prepare(`INSERT INTO jobs (source, source_job_id, company, title, url, description)
-    VALUES ('lever', ?, 'Example', 'Backend Engineer', 'https://example.com/jobs/1', 'Node.js, PostgreSQL, testing')`).run(String(id)).lastInsertRowid;
+    VALUES (?, ?, ?, ?, 'https://example.com/jobs/1', 'Node.js, PostgreSQL, testing')`).run(source, String(id), company, title).lastInsertRowid;
 }
 
 async function api(endpoint, options = {}) {
@@ -164,7 +164,7 @@ test('uploads an Overleaf ZIP, tailors it with Ollama, compiles it, and keeps it
 
 test('a missing Ollama model gives a clear error and creates no application', async () => {
   modelMode = 'missing';
-  const jobId = addJob(2);
+  const jobId = addJob(2, { title: 'Platform Engineer' });
   const result = await api(`/api/jobs/${jobId}/prepare`, { method: 'POST' });
   modelMode = 'ok';
   assert.equal(result.status, 500);
@@ -178,4 +178,32 @@ test('research explains that web search is off instead of calling the model', as
   assert.equal(result.status, 400);
   assert.match(result.body.error, /Web search is off/);
   assert.equal(prompts.length, before);
+});
+
+test('the same role from another board is refused as a duplicate', async () => {
+  const twin = addJob(3, { source: 'greenhouse', company: 'example' });
+  const result = await api(`/api/jobs/${twin}/prepare`, { method: 'POST' });
+  assert.equal(result.status, 409);
+  assert.match(result.body.error, /looks like the same role/);
+  assert.ok(result.body.applicationId);
+  const state = await api('/api/state');
+  assert.ok(state.body.jobs.find((job) => job.id === Number(twin)).duplicate_of);
+});
+
+test('batch prepare drafts the best open matches and stops when the model is offline', async () => {
+  addJob(4, { title: 'Data Engineer' });
+  addJob(5, { title: 'Site Reliability Engineer' });
+  const first = await api('/api/batch/prepare', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ limit: 1, minScore: 0 }) });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.prepared.length, 1);
+  modelMode = 'missing';
+  const second = await api('/api/batch/prepare', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ limit: 5, minScore: 0 }) });
+  modelMode = 'ok';
+  assert.equal(second.body.prepared.length, 0);
+  assert.equal(second.body.failed.length, 1, 'stops after the first model failure instead of failing every job');
+  assert.match(second.body.stopped, /ollama pull/);
+
+  const drafts = (await api('/api/state')).body.applications.filter((item) => item.status === 'draft');
+  const approved = await api('/api/batch/approve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids: [drafts[0].id, 99999] }) });
+  assert.deepEqual(approved.body, { approved: [drafts[0].id], skipped: [99999] });
 });

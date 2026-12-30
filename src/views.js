@@ -12,7 +12,8 @@ export function renderView(view, state) {
       content = `
         <div class="page-heading">
           <div><p class="eyebrow">OPPORTUNITY INBOX</p><h1>Good matches, not more noise.</h1><p>Ranked against your target roles and evidence in your CV.</p></div>
-          <button type="button" class="button primary" data-action="scan" hx-post="/api/scan" hx-target="#dashboard" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this, .nav-item">Scan sources</button>
+          <div class="heading-actions"><button type="button" class="button secondary" data-action="batch-prepare" hx-post="/api/batch/prepare" hx-vals='{"limit": 5}' hx-target="#dashboard" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this, .nav-item" hx-confirm="Draft applications for your top 5 open matches above your threshold? Your CV and each job description go to your configured model. Nothing is sent to employers.">Prepare top 5</button>
+          <button type="button" class="button primary" data-action="scan" hx-post="/api/scan" hx-target="#dashboard" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this, .nav-item">Scan sources</button></div>
         </div>
         ${renderSearch(state)}
         <div id="scan-results" class="scan-results" ${state.scanResults ? '' : 'hidden'}>${(state.scanResults || []).map((item) => `<p><strong>${escapeHtml(item.source)}</strong>: ${item.error ? escapeHtml(item.error) : `${escapeHtml(item.count)} openings found`}</p>`).join('')}</div>
@@ -27,6 +28,8 @@ export function renderView(view, state) {
       const drafts = state.applications.filter((item) => item.status === 'draft');
       content = `
         <div class="page-heading"><div><p class="eyebrow">HUMAN REVIEW</p><h1>Make every word yours.</h1><p>Edit the draft, verify every claim, then approve the application.</p></div></div>
+        ${renderBatchResult(state.batchResult)}
+        ${drafts.length > 1 ? '<div class="batch-bar"><span class="hint">Tick drafts you have fully reviewed and saved, then approve them together.</span><button type="button" class="button secondary small" data-action="batch-approve" hx-post="/api/batch/approve" hx-include=".batch-check" hx-target="#dashboard" hx-swap="innerHTML" hx-confirm="Approve every ticked draft as it was last saved? Unsaved edits are not included.">Approve ticked</button></div>' : ''}
         <div id="review-list" class="review-list">${drafts.length ? drafts.map(renderDraft).join('') : emptyState('No drafts waiting', 'Choose a job and select Prepare to create a tailored application.')}</div>`;
       break;
     }
@@ -51,6 +54,7 @@ export function renderView(view, state) {
           <p class="funnel-note">${state.metrics.awaitingOutcome} awaiting an outcome · ${state.metrics.followUpDue} ready for a follow-up (${FOLLOW_UP_DAYS}+ days quiet) · ${state.metrics.closed} closed</p>
           <p class="hint">Outcomes are saved locally. ProofLoop does not contact employers, send follow-ups or detect replies.</p>
         </div>
+        ${state.applications.filter((item) => item.status === 'approved').length > 1 ? '<div class="batch-bar"><span class="hint">Open approved applications one at a time. ProofLoop stops at any login, CAPTCHA or unknown form so you can handle it, and never presses Submit.</span><button type="button" class="button secondary small" data-action="batch-assist" hx-post="/api/batch/assist" hx-target="#assist-result" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this, .nav-item" hx-confirm="Open each approved application in Chrome in turn and fill recognised fields? This shares your contact details, cover letters and CVs with those portals. Continue only where automated prefill is permitted.">Open approved in turn</button></div>' : ''}
         <div id="assist-result" class="scan-results" role="status"></div>
         <div id="applications-list" class="applications-list">${state.applications.length ? state.applications.map(renderApplication).join('') : emptyState('No applications yet', 'Approved and submitted applications will appear here.')}</div>
         <div class="panel activity-panel"><div class="panel-heading"><div><h2>Application activity</h2><p>Newest first · saved locally · times in UTC</p></div></div><div id="activity-list">${renderActivity(state.activity)}</div></div>`;
@@ -112,7 +116,7 @@ export function renderJobs(state, query = {}) {
         <div>
           <div class="job-company">${escapeHtml(job.company)} · ${escapeHtml(job.source)}</div>
           <h3>${escapeHtml(job.title)}</h3>
-          <div class="job-meta">${escapeHtml(job.location || 'Location not listed')}</div>
+          <div class="job-meta">${escapeHtml(job.location || 'Location not listed')}${job.duplicate_of ? ' · <span class="duplicate-flag">Possible duplicate of another listing</span>' : ''}</div>
           <div class="term-list">${job.matched_terms.slice(0, 5).map((term) => `<span class="term">${escapeHtml(term)}</span>`).join('')}</div>
         </div>
         <div class="job-actions">
@@ -139,7 +143,7 @@ export function renderDraft(application) {
   const endpoint = `/api/applications/${urlId(application.id)}`;
   return `
     <form id="application-${id}" class="review-card" data-application="${id}" data-editor hx-put="${endpoint}" hx-target="this" hx-swap="outerHTML" hx-sync="closest form:drop" hx-disabled-elt="#application-${id} button, #application-${id} textarea, .nav-item">
-      <div class="review-head"><div><h2>${escapeHtml(application.title)}</h2><p>${escapeHtml(application.company)} · ${escapeHtml(application.location)}</p></div><span class="status">Draft</span></div>
+      <div class="review-head"><div><h2>${escapeHtml(application.title)}</h2><p>${escapeHtml(application.company)} · ${escapeHtml(application.location)}</p></div><div class="review-flags"><label class="check"><input type="checkbox" class="batch-check" name="ids" value="${id}" form="batch-none"> Reviewed</label><span class="status">Draft</span></div></div>
       <div class="review-body">
         <label>${application.cv_format === 'latex' ? 'Tailored resume (LaTeX source)' : 'Tailored CV'}<textarea name="tailoredCv" rows="18" required minlength="100" maxlength="60000"${application.cv_format === 'latex' ? ' spellcheck="false" class="code"' : ''}>${escapeHtml(application.tailored_cv)}</textarea></label>
         <label>Recruiter message<textarea name="recruiterMessage" rows="4" required minlength="20" maxlength="4000">${escapeHtml(application.recruiter_message)}</textarea></label>
@@ -304,7 +308,7 @@ function renderProfile(state) {
       <div>
         <form id="source-form" class="panel source-form" hx-post="/api/sources" hx-target="#sources-list" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="#source-form button, .nav-item">
           <div class="panel-heading"><div><h2>Job sources</h2><p>Use public company board slugs.</p></div></div>
-          <label>Platform<select name="type"><option value="greenhouse">Greenhouse</option><option value="lever">Lever</option></select></label>
+          <label>Platform<select name="type"><option value="greenhouse">Greenhouse</option><option value="lever">Lever</option><option value="ashby">Ashby</option><option value="workable">Workable</option><option value="smartrecruiters">SmartRecruiters</option></select></label>
           <label>Company board slug<input name="slug" placeholder="company-name" pattern="[A-Za-z0-9_-]+" required maxlength="100"></label>
           <button class="button secondary" type="submit">Add source</button>
         </form>
@@ -399,4 +403,23 @@ export function renderResearchRun(run) {
       ${sources.length ? `<details><summary>Sources (${sources.length})</summary><ol>${sources.map((item) => `<li><a href="${safeUrl(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.title || item.url)}</a></li>`).join('')}</ol></details>` : ''}
       ${result.notes?.length ? `<p class="hint">${result.notes.map(escapeHtml).join(' · ')}</p>` : ''}
     </article>`;
+}
+
+function renderBatchResult(result) {
+  if (!result) return '';
+  const lines = [`<p><strong>${escapeHtml(result.prepared.length)}</strong> of ${escapeHtml(result.considered)} matches drafted.</p>`];
+  if (!result.considered) lines.push('<p>No open matches above your threshold without an application. Scan, or lower your minimum match.</p>');
+  for (const item of result.failed) lines.push(`<p>Job ${escapeHtml(item.jobId)}: ${escapeHtml(item.error)}</p>`);
+  if (result.stopped) lines.push(`<p><strong>Stopped early:</strong> ${escapeHtml(result.stopped)}</p>`);
+  return `<div class="scan-results batch-result" role="status">${lines.join('')}</div>`;
+}
+
+export function renderQueueResult(result) {
+  const lines = result.done.map((item) => `<p>Application ${escapeHtml(item.applicationId)}: ${escapeHtml(item.filledFields)} fields filled${item.cvAttached ? ', CV attached' : ''}. Check it in Chrome and submit it yourself.</p>`);
+  if (result.stoppedAt) {
+    lines.push(`<p><strong>Paused:</strong> ${escapeHtml(result.stoppedAt.message)}</p><button type="button" class="button secondary small" data-action="batch-assist" hx-post="/api/batch/assist" hx-target="#assist-result" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this, .nav-item">Continue queue</button>`);
+  } else {
+    lines.push('<p>Every approved application has been opened. Confirm each one in ProofLoop after you submit it in the portal.</p>');
+  }
+  return lines.join('');
 }
