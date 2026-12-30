@@ -50,6 +50,10 @@ document.body.addEventListener('htmx:afterSwap', (event) => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
   if (event.detail.target.id === 'job-detail') dialog.showModal();
+  if (event.detail.requestConfig.elt.id === 'latex-file') {
+    document.querySelector('#latex-file').value = '';
+    toast('LaTeX project saved. New drafts will tailor it.');
+  }
   if (event.detail.requestConfig.elt.id === 'cv-file') {
     document.querySelector('#profile-form').dataset.dirty = 'true';
     document.querySelector('#upload-status').textContent = 'Text extracted. Review it, then save your profile.';

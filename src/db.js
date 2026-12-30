@@ -72,6 +72,25 @@ try {
   if (!applicationColumns.some((column) => column.name === 'ats_check')) {
     db.exec("ALTER TABLE applications ADD COLUMN ats_check TEXT NOT NULL DEFAULT ''");
   }
+  // LaTeX resumes: the tailored .tex lives in tailored_cv and the project ZIP on disk.
+  if (!applicationColumns.some((column) => column.name === 'cv_format')) {
+    db.exec("ALTER TABLE applications ADD COLUMN cv_format TEXT NOT NULL DEFAULT 'markdown'");
+  }
+  if (!applicationColumns.some((column) => column.name === 'latex_zip_path')) {
+    db.exec("ALTER TABLE applications ADD COLUMN latex_zip_path TEXT NOT NULL DEFAULT ''");
+  }
+  if (!applicationColumns.some((column) => column.name === 'latex_report')) {
+    db.exec("ALTER TABLE applications ADD COLUMN latex_report TEXT NOT NULL DEFAULT ''");
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS resume_project (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      main_file TEXT NOT NULL,
+      original_name TEXT NOT NULL DEFAULT '',
+      zip BLOB NOT NULL,
+      uploaded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    );
+  `);
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS application_events (
@@ -238,10 +257,11 @@ export function setJobStatus(id, status) {
   db.prepare('UPDATE jobs SET status = ? WHERE id = ?').run(status, id);
 }
 
-export function createApplication(jobId, draft, pdfPath, atsCheck = null) {
+export function createApplication(jobId, draft, pdfPath, atsCheck = null, latex = null) {
   const result = db.prepare(`
-    INSERT INTO applications (job_id, tailored_cv, recruiter_message, cover_letter, pdf_path, ats_check)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO applications (job_id, tailored_cv, recruiter_message, cover_letter, pdf_path, ats_check,
+      cv_format, latex_zip_path, latex_report)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     jobId,
     draft.tailoredCv,
@@ -249,6 +269,9 @@ export function createApplication(jobId, draft, pdfPath, atsCheck = null) {
     draft.coverLetter,
     pdfPath,
     atsCheck ? JSON.stringify(atsCheck) : '',
+    latex ? 'latex' : 'markdown',
+    latex?.zipPath || '',
+    latex?.report ? JSON.stringify(latex.report) : '',
   );
   return getApplication(result.lastInsertRowid);
 }
@@ -287,10 +310,11 @@ export function listApplications() {
   `).all();
 }
 
-export function updateDraft(id, draft, pdfPath, atsCheck = null) {
+export function updateDraft(id, draft, pdfPath, atsCheck = null, latexReport = null) {
   db.prepare(`
     UPDATE applications SET tailored_cv = ?, recruiter_message = ?, cover_letter = ?,
-      pdf_path = ?, ats_check = COALESCE(?, ats_check), updated_at = CURRENT_TIMESTAMP
+      pdf_path = ?, ats_check = COALESCE(?, ats_check), latex_report = COALESCE(?, latex_report),
+      updated_at = CURRENT_TIMESTAMP
     WHERE id = ? AND status = 'draft'
   `).run(
     draft.tailoredCv,
@@ -298,6 +322,7 @@ export function updateDraft(id, draft, pdfPath, atsCheck = null) {
     draft.coverLetter,
     pdfPath,
     atsCheck ? JSON.stringify(atsCheck) : null,
+    latexReport ? JSON.stringify(latexReport) : null,
     id,
   );
   return getApplication(id);
@@ -400,4 +425,21 @@ export function getApplicationMetrics() {
 
 function mapJob(job) {
   return { ...job, matched_terms: JSON.parse(job.matched_terms) };
+}
+
+export function getResumeProject() {
+  return db.prepare('SELECT * FROM resume_project WHERE id = 1').get() || null;
+}
+
+export function saveResumeProject(mainFile, originalName, zip) {
+  db.prepare(`
+    INSERT INTO resume_project (id, main_file, original_name, zip) VALUES (1, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET main_file = excluded.main_file, original_name = excluded.original_name,
+      zip = excluded.zip, uploaded_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  `).run(mainFile, originalName, zip);
+  return getResumeProject();
+}
+
+export function clearResumeProject() {
+  db.prepare('DELETE FROM resume_project WHERE id = 1').run();
 }

@@ -424,7 +424,7 @@ test('profile preserves saved values and keeps multipart CV upload outside the p
   const fixture = state();
   const html = renderView('profile', fixture);
   const forms = html.match(/<form\b[^>]*>[\s\S]*?<\/form>/g) || [];
-  assert.equal(forms.length, 3);
+  assert.equal(forms.length, 4);
   for (const form of forms) assert.equal((form.match(/<form\b/g) || []).length, 1, 'Forms must not be nested');
   const profileForm = forms.find((form) => form.includes('id="profile-form"'));
   const uploadForm = forms.find((form) => form.includes('id="cv-file"'));

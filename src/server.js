@@ -2,12 +2,15 @@ import express from 'express';
 import multer from 'multer';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { z } from 'zod';
 import {
   addSource,
+  clearResumeProject,
   createApplication,
+  getResumeProject,
+  saveResumeProject,
   dataDirectory,
   getApplication,
   getApplicationForJob,
@@ -34,12 +37,16 @@ import { createDraft } from './gemini.js';
 import { createCvPdf, extractCvText, inspectCvPdf } from './documents.js';
 import { assistApplication } from './assistedApply.js';
 import { OUTCOME_STAGES } from './outcomes.js';
-import { renderView, renderJobs, renderSources, renderDraft, renderJob, renderCvText, renderAssist, renderCounts, renderActivity } from './views.js';
+import { compileLatex, importLatexProject, latexToText, tailorLatexProject } from './latex.js';
+import { llmConfig, providerLabel } from './llm.js';
+import { readZip, writeZip } from './zip.js';
+import { renderView, renderJobs, renderSources, renderDraft, renderJob, renderCvText, renderAssist, renderCounts, renderActivity, renderLatexStatus } from './views.js';
 
 const require = createRequire(import.meta.url);
 const port = Number(process.env.PORT || 3000);
 const app = express();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024, files: 1 } });
+const zipUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
 
 const profileSchema = z.object({
   name: z.string().trim().max(120).default(''),
@@ -109,7 +116,7 @@ app.get('/views/:view', (request, response) => {
   sendView(response, request.params.view);
 });
 
-app.get('/api/health', (_request, response) => response.json({ ok: true }));
+app.get('/api/health', (_request, response) => response.json({ ok: true, model: providerLabel(llmConfig()) }));
 app.get('/api/state', (_request, response) => response.json(dashboardState()));
 app.get('/api/activity', (request, response) => {
   const before = request.query.before === undefined ? null : z.coerce.number().int().positive().safe().parse(request.query.before);
@@ -130,6 +137,41 @@ app.post('/api/profile/cv', upload.single('cv'), async (request, response) => {
   const cvText = await extractCvText(request.file.buffer, request.file.mimetype, request.file.originalname);
   if (isHtmx(request)) return response.type('html').send(renderCvText(cvText));
   response.json({ cvText });
+});
+
+app.get('/api/profile/latex', (_request, response) => {
+  response.json(resumeProjectSummary());
+});
+
+app.post('/api/profile/latex', zipUpload.single('project'), async (request, response) => {
+  if (!request.file) return response.status(400).json({ error: 'Choose your Overleaf project ZIP first' });
+  let project;
+  try {
+    project = importLatexProject(request.file.buffer);
+  } catch (error) {
+    throw Object.assign(error, { status: 400 });
+  }
+  const check = await compileLatex(project.files, project.mainFile);
+  saveResumeProject(project.mainFile, path.basename(request.file.originalname || 'resume.zip'), writeZip(project.files));
+  const profile = getProfile();
+  if (profile.cv_text.trim().length < 50) {
+    updateProfile({
+      name: profile.name, email: profile.email, phone: profile.phone, location: profile.location,
+      cvText: project.text, targetRoles: profile.target_roles, targetLocations: profile.target_locations, minMatch: profile.min_match,
+    });
+  }
+  const summary = {
+    ...resumeProjectSummary(),
+    compile: { ok: check.ok, engine: check.engine, errors: check.errors || [], missingEngine: Boolean(check.missingEngine) },
+  };
+  if (isHtmx(request)) return response.status(201).type('html').send(renderLatexStatus(summary));
+  response.status(201).json(summary);
+});
+
+app.delete('/api/profile/latex', (request, response) => {
+  clearResumeProject();
+  if (isHtmx(request)) return response.type('html').send(renderLatexStatus(resumeProjectSummary()));
+  response.status(204).end();
 });
 
 app.post('/api/sources', (request, response) => {
@@ -191,10 +233,24 @@ app.post('/api/jobs/:id/prepare', async (request, response) => {
   if (profile.cv_text.length < 50) return response.status(400).json({ error: 'Add your CV in Profile before preparing a draft' });
   const existing = getApplicationForJob(jobId);
   if (existing) return response.status(409).json({ error: `This job already has a ${existing.status} application`, applicationId: existing.id });
-  const draft = await createDraft(profile, job);
-  const pdfPath = await createCvPdf(draft.tailoredCv, `${randomUUID()}.pdf`);
-  const atsCheck = await inspectCvPdf(pdfPath, profile);
-  const application = createApplication(jobId, draft, path.basename(pdfPath), atsCheck);
+  const stored = getResumeProject();
+  let application;
+  if (stored) {
+    const project = loadResumeProject(stored);
+    const letters = await createDraft(profile, job, { includeCv: false });
+    const tailored = await tailorLatexProject(project, profile, job);
+    const base = randomUUID();
+    const artifacts = await saveLatexArtifacts(base, tailored, project.mainFile);
+    const atsCheck = await inspectCvPdf(artifacts.pdfPath, profile);
+    application = createApplication(jobId, { ...letters, tailoredCv: tailored.source }, path.basename(artifacts.pdfPath), atsCheck, {
+      zipPath: path.basename(artifacts.zipPath), report: artifacts.report,
+    });
+  } else {
+    const draft = await createDraft(profile, job);
+    const pdfPath = await createCvPdf(draft.tailoredCv, `${randomUUID()}.pdf`);
+    const atsCheck = await inspectCvPdf(pdfPath, profile);
+    application = createApplication(jobId, draft, path.basename(pdfPath), atsCheck);
+  }
   if (isHtmx(request)) return sendView(response.status(201), 'review');
   response.status(201).json(application);
 });
@@ -227,9 +283,9 @@ app.put('/api/applications/:id', async (request, response) => {
   if (!application) return response.status(404).json({ error: 'Application not found' });
   if (application.status !== 'draft') return response.status(409).json({ error: 'Only draft applications can be edited' });
   const draft = draftSchema.parse(request.body);
-  const pdfPath = await createCvPdf(draft.tailoredCv, application.pdf_path);
+  const { pdfPath, report } = await rebuildCv(application, draft.tailoredCv);
   const atsCheck = await inspectCvPdf(pdfPath, getProfile());
-  const updated = updateDraft(id, draft, path.basename(pdfPath), atsCheck);
+  const updated = updateDraft(id, draft, path.basename(pdfPath), atsCheck, report);
   if (isHtmx(request)) return response.type('html').send(renderDraft(updated));
   response.json(updated);
 });
@@ -241,9 +297,9 @@ app.post('/api/applications/:id/approve', async (request, response) => {
   if (application.status !== 'draft') return response.status(409).json({ error: 'Only drafts can be approved' });
   if (isHtmx(request)) {
     const draft = draftSchema.parse(request.body);
-    const pdfPath = await createCvPdf(draft.tailoredCv, application.pdf_path);
+    const { pdfPath, report } = await rebuildCv(application, draft.tailoredCv);
     const atsCheck = await inspectCvPdf(pdfPath, getProfile());
-    updateDraft(id, draft, path.basename(pdfPath), atsCheck);
+    updateDraft(id, draft, path.basename(pdfPath), atsCheck, report);
   }
   const approved = setApplicationStatus(id, 'approved');
   if (isHtmx(request)) return sendView(response, 'applications');
@@ -299,6 +355,16 @@ app.get('/api/applications/:id/pdf', async (request, response) => {
   response.send(bytes);
 });
 
+app.get('/api/applications/:id/latex', async (request, response) => {
+  const application = getApplication(idParameter(request.params.id));
+  if (!application) return response.status(404).json({ error: 'Application not found' });
+  if (application.cv_format !== 'latex' || !application.latex_zip_path) return response.status(404).json({ error: 'This application has no LaTeX project' });
+  const bytes = await readFile(path.join(dataDirectory, path.basename(application.latex_zip_path)));
+  response.type('application/zip');
+  response.setHeader('Content-Disposition', `attachment; filename="${safeFilename(application.company)}-${safeFilename(application.title)}-resume.zip"`);
+  response.send(bytes);
+});
+
 app.use(express.static(path.resolve('public')));
 
 app.use((error, _request, response, _next) => {
@@ -306,10 +372,10 @@ app.use((error, _request, response, _next) => {
     return response.status(400).json({ error: error.issues[0]?.message || 'Invalid input' });
   }
   if (error instanceof multer.MulterError) {
-    return response.status(400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? 'CV files must be 8 MB or smaller' : error.message });
+    return response.status(400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? (error.field === 'project' ? 'Project ZIPs must be 20 MB or smaller' : 'CV files must be 8 MB or smaller') : error.message });
   }
   console.error(error);
-  response.status(error.status === 429 ? 429 : 500).json({ error: error.message || 'Unexpected server error' });
+  response.status([400, 429].includes(error.status) ? error.status : 500).json({ error: error.message || 'Unexpected server error' });
 });
 
 const server = app.listen(port, '127.0.0.1', () => {
@@ -319,7 +385,7 @@ const server = app.listen(port, '127.0.0.1', () => {
 function dashboardState() {
   return {
     profile: getProfile(), sources: listSources(), jobs: listJobs(), applications: listApplications(),
-    metrics: getApplicationMetrics(), activity: listApplicationEvents(),
+    metrics: getApplicationMetrics(), activity: listApplicationEvents(), resume: resumeProjectSummary(),
   };
 }
 
@@ -339,4 +405,71 @@ function idParameter(value) {
 
 function safeFilename(value) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'job';
+}
+
+function resumeProjectSummary() {
+  const stored = getResumeProject();
+  return stored
+    ? { uploaded: true, mainFile: stored.main_file, originalName: stored.original_name, uploadedAt: stored.uploaded_at, model: providerLabel(llmConfig()) }
+    : { uploaded: false, model: providerLabel(llmConfig()) };
+}
+
+function loadResumeProject(stored) {
+  const files = readZip(Buffer.from(stored.zip));
+  const source = files.get(stored.main_file)?.toString('utf8');
+  if (!source) throw new Error('The saved LaTeX project is missing its main file. Upload the ZIP again.');
+  return { mainFile: stored.main_file, files, source };
+}
+
+// Writes the tailored PDF and ZIP. Without a compiled PDF, a plain-text PDF is
+// written so assisted apply still has a file, and the report says so.
+async function saveLatexArtifacts(base, tailored, mainFile) {
+  const zipPath = path.join(dataDirectory, `${base}.zip`);
+  await writeFile(zipPath, tailored.zip);
+  let pdfPath = path.join(dataDirectory, `${base}.pdf`);
+  if (tailored.pdf) await writeFile(pdfPath, tailored.pdf);
+  else pdfPath = await createCvPdf(latexToText(tailored.source), `${base}.pdf`);
+  return {
+    zipPath, pdfPath,
+    report: {
+      mainFile,
+      summary: tailored.summary || '',
+      applied: tailored.applied.map((edit) => ({ reason: edit.reason, find: edit.find.slice(0, 200), replace: edit.replace.slice(0, 200) })),
+      rejected: tailored.rejected,
+      warnings: tailored.warnings,
+      fallback: tailored.fallback,
+      repairs: tailored.repairs.length,
+      compile: tailored.compile,
+      plainPdf: !tailored.pdf,
+    },
+  };
+}
+
+async function rebuildCv(application, tailoredCv) {
+  if (application.cv_format !== 'latex') {
+    return { pdfPath: await createCvPdf(tailoredCv, application.pdf_path), report: null };
+  }
+  const previous = parseJson(application.latex_report) || {};
+  const zipFile = path.join(dataDirectory, path.basename(application.latex_zip_path));
+  const files = readZip(await readFile(zipFile));
+  const mainFile = previous.mainFile && files.has(previous.mainFile) ? previous.mainFile : [...files.keys()].find((name) => name.endsWith('.tex'));
+  if (!/\\begin\{document\}/.test(tailoredCv)) throw Object.assign(new Error('The LaTeX source must keep \\begin{document}'), { status: 400 });
+  files.set(mainFile, Buffer.from(tailoredCv, 'utf8'));
+  const result = await compileLatex(files, mainFile);
+  await writeFile(zipFile, writeZip(files));
+  const pdfTarget = path.join(dataDirectory, path.basename(application.pdf_path));
+  let pdfPath = pdfTarget;
+  if (result.ok) await writeFile(pdfTarget, result.pdf);
+  else pdfPath = await createCvPdf(latexToText(tailoredCv), path.basename(application.pdf_path));
+  return {
+    pdfPath,
+    report: {
+      ...previous, mainFile, editedByYou: true, plainPdf: !result.ok,
+      compile: { ok: result.ok, engine: result.engine, errors: result.errors || [], missingEngine: Boolean(result.missingEngine) },
+    },
+  };
+}
+
+function parseJson(value) {
+  try { return value ? JSON.parse(value) : null; } catch { return null; }
 }

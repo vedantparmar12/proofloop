@@ -138,12 +138,13 @@ export function renderDraft(application) {
     <form id="application-${id}" class="review-card" data-application="${id}" data-editor hx-put="${endpoint}" hx-target="this" hx-swap="outerHTML" hx-sync="closest form:drop" hx-disabled-elt="#application-${id} button, #application-${id} textarea, .nav-item">
       <div class="review-head"><div><h2>${escapeHtml(application.title)}</h2><p>${escapeHtml(application.company)} · ${escapeHtml(application.location)}</p></div><span class="status">Draft</span></div>
       <div class="review-body">
-        <label>Tailored CV<textarea name="tailoredCv" rows="18" required minlength="100" maxlength="60000">${escapeHtml(application.tailored_cv)}</textarea></label>
+        <label>${application.cv_format === 'latex' ? 'Tailored resume (LaTeX source)' : 'Tailored CV'}<textarea name="tailoredCv" rows="18" required minlength="100" maxlength="60000"${application.cv_format === 'latex' ? ' spellcheck="false" class="code"' : ''}>${escapeHtml(application.tailored_cv)}</textarea></label>
         <label>Recruiter message<textarea name="recruiterMessage" rows="4" required minlength="20" maxlength="4000">${escapeHtml(application.recruiter_message)}</textarea></label>
         <label>Cover letter<textarea name="coverLetter" rows="9" required minlength="100" maxlength="12000">${escapeHtml(application.cover_letter)}</textarea></label>
       </div>
+      ${application.cv_format === 'latex' ? renderLatexReport(application.latex_report) : ''}
       ${renderAtsCheck(application.ats_check)}
-      <div class="review-actions"><a class="text-link" href="${endpoint}/pdf">Download ATS PDF</a><div><button type="submit" class="button ghost" data-action="save-draft" data-id="${id}">Save edits</button><button type="button" class="button primary" data-action="approve" data-id="${id}" hx-post="${endpoint}/approve" hx-include="closest form" hx-target="#dashboard" hx-swap="innerHTML" hx-validate="true" hx-confirm="Approve this reviewed application?">Approve application</button></div></div>
+      <div class="review-actions"><a class="text-link" href="${endpoint}/pdf">Download ATS PDF</a>${application.cv_format === 'latex' ? ` <a class="text-link" href="${endpoint}/latex">Download LaTeX ZIP</a>` : ''}<div><button type="submit" class="button ghost" data-action="save-draft" data-id="${id}">Save edits</button><button type="button" class="button primary" data-action="approve" data-id="${id}" hx-post="${endpoint}/approve" hx-include="closest form" hx-target="#dashboard" hx-swap="innerHTML" hx-validate="true" hx-confirm="Approve this reviewed application?">Approve application</button></div></div>
     </form>`;
 }
 
@@ -212,6 +213,7 @@ function renderApplication(application) {
       </div>
       <div class="application-actions">
         <a class="text-link" href="${endpoint}/pdf">CV PDF</a>
+        ${application.cv_format === 'latex' ? `<a class="text-link" href="${endpoint}/latex">LaTeX ZIP</a>` : ''}
         <a class="button ghost small" href="${safeUrl(application.url)}" target="_blank" rel="noopener noreferrer">Open job</a>
         ${application.status === 'approved' ? `<button type="button" class="button secondary small" data-action="assist" data-id="${id}" hx-post="${endpoint}/assist" hx-target="#assist-result" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this, .nav-item" hx-confirm="Open or reuse this application’s Chrome tab and fill its current form? This shares your contact details, approved cover letter and CV with the portal; attachments may upload immediately. Continue only where automated prefill is permitted.">Assisted apply</button><button type="button" class="button primary small" data-action="submitted" data-id="${id}" hx-post="${endpoint}/submit" hx-target="#dashboard" hx-swap="innerHTML" hx-confirm="Did you complete and verify the final submission in the job portal?">Confirm submitted</button>` : ''}
         ${application.status === 'draft' ? '<button type="button" class="button secondary small" data-action="open-review" hx-get="/views/review" hx-target="#dashboard" hx-swap="innerHTML">Review</button>' : ''}
@@ -290,6 +292,11 @@ function renderProfile(state) {
           <label class="file-button">Upload CV<input name="cv" id="cv-file" type="file" accept=".pdf,.docx,.txt,.md" hx-post="/api/profile/cv" hx-trigger="change" hx-encoding="multipart/form-data" hx-params="cv" hx-target="#cv-text" hx-swap="outerHTML"></label>
           <span id="upload-status" class="hint">PDF, DOCX, TXT or MD · max 8 MB</span>
         </form>
+        <form class="panel upload-row latex-upload" enctype="multipart/form-data">
+          <div class="panel-heading"><div><h2>LaTeX resume</h2><p>Upload your Overleaf project ZIP. Each job gets its own edited copy, compiled locally.</p></div></div>
+          <label class="file-button">Upload Overleaf ZIP<input name="project" id="latex-file" type="file" accept=".zip,application/zip" hx-post="/api/profile/latex" hx-trigger="change" hx-encoding="multipart/form-data" hx-params="project" hx-target="#latex-status" hx-swap="outerHTML"></label>
+          ${renderLatexStatus(state.resume || { uploaded: false })}
+        </form>
       </div>
       <div>
         <form id="source-form" class="panel source-form" hx-post="/api/sources" hx-target="#sources-list" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="#source-form button, .nav-item">
@@ -328,4 +335,32 @@ function safeUrl(value) {
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>'"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[character]);
+}
+
+export function renderLatexStatus(summary) {
+  if (!summary?.uploaded) {
+    return '<div id="latex-status" class="hint">No LaTeX project yet. Without one, drafts use the plain Markdown CV.</div>';
+  }
+  const compile = summary.compile;
+  const compileLine = !compile ? ''
+    : compile.ok ? `<p class="ats-pass">Compiles here with ${escapeHtml(compile.engine)}.</p>`
+      : compile.missingEngine ? '<p class="ats-warn">No LaTeX compiler found. Install Tectonic or TeX Live to get compiled PDFs; you can still download each tailored ZIP for Overleaf.</p>'
+        : `<p class="ats-fail">Your project does not compile here: ${escapeHtml((compile.errors || [])[0] || 'unknown error')}</p>`;
+  return `<div id="latex-status" class="latex-status"><p>Using <strong>${escapeHtml(summary.mainFile)}</strong> from ${escapeHtml(summary.originalName)}. Model: ${escapeHtml(summary.model)}.</p>${compileLine}<button type="button" class="button ghost small" hx-delete="/api/profile/latex" hx-target="#latex-status" hx-swap="outerHTML" hx-confirm="Stop using this LaTeX project for new drafts?">Remove</button></div>`;
+}
+
+function renderLatexReport(stored) {
+  let report;
+  try { report = stored ? JSON.parse(stored) : null; } catch { report = null; }
+  if (!report) return '';
+  const compile = report.compile || {};
+  const status = compile.ok ? 'pass' : 'warn';
+  const lines = [];
+  if (report.summary) lines.push(`<li><strong>Changes</strong><span>${escapeHtml(report.summary)}</span></li>`);
+  lines.push(`<li class="ats-${status}"><strong>Compile</strong><span>${compile.ok ? `Compiled with ${escapeHtml(compile.engine)}` : compile.missingEngine ? 'No LaTeX compiler here. The PDF is a plain-text stand-in; compile the ZIP in Overleaf.' : `Failed: ${escapeHtml((compile.errors || [])[0] || '')}. The PDF is a plain-text stand-in.`}</span></li>`);
+  if (report.fallback) lines.push('<li class="ats-warn"><strong>Fallback</strong><span>The tailored version would not compile, so your original resume was kept.</span></li>');
+  if (report.applied?.length) lines.push(`<li><strong>Edits applied</strong><span>${report.applied.length}</span></li>`);
+  if (report.rejected?.length) lines.push(`<li class="ats-warn"><strong>Edits skipped</strong><span>${report.rejected.length} unsafe or unmatched edits were skipped.</span></li>`);
+  for (const warning of report.warnings || []) lines.push(`<li class="ats-warn"><strong>Check</strong><span>${escapeHtml(warning)}</span></li>`);
+  return `<div class="ats-panel ats-${status} latex-report"><div class="ats-heading"><strong>LaTeX tailoring</strong><span class="ats-status ats-${status}">${compile.ok ? 'Compiled' : 'Needs attention'}</span></div><ul class="ats-checks">${lines.join('')}</ul></div>`;
 }
