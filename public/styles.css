@@ -238,3 +238,6 @@ dialog::backdrop { background: #0b1627aa; backdrop-filter: blur(3px); }
 textarea.code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
 .latex-upload { flex-direction: column; align-items: flex-start; gap: 10px; }
 .latex-status p { margin: 4px 0; }
+.research-list { display: grid; gap: 16px; margin-top: 16px; }
+.research-run h3 { margin: 14px 0 6px; font-size: 15px; }
+.research-run .cite { font-size: 12px; margin-left: 2px; }

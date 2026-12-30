@@ -83,6 +83,13 @@ try {
     db.exec("ALTER TABLE applications ADD COLUMN latex_report TEXT NOT NULL DEFAULT ''");
   }
   db.exec(`
+    CREATE TABLE IF NOT EXISTS research_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      goal TEXT NOT NULL,
+      job_id INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+      result TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    );
     CREATE TABLE IF NOT EXISTS resume_project (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       main_file TEXT NOT NULL,
@@ -442,4 +449,18 @@ export function saveResumeProject(mainFile, originalName, zip) {
 
 export function clearResumeProject() {
   db.prepare('DELETE FROM resume_project WHERE id = 1').run();
+}
+
+export function saveResearch(goal, jobId, result) {
+  const row = db.prepare('INSERT INTO research_runs (goal, job_id, result) VALUES (?, ?, ?)').run(goal, jobId, JSON.stringify(result));
+  return getResearch(row.lastInsertRowid);
+}
+
+export function getResearch(id) {
+  const row = db.prepare('SELECT * FROM research_runs WHERE id = ?').get(id);
+  return row ? { ...row, result: JSON.parse(row.result) } : null;
+}
+
+export function listResearch(limit = 20) {
+  return db.prepare('SELECT * FROM research_runs ORDER BY id DESC LIMIT ?').all(limit).map((row) => ({ ...row, result: JSON.parse(row.result) }));
 }

@@ -10,6 +10,8 @@ import {
   clearResumeProject,
   createApplication,
   getResumeProject,
+  listResearch,
+  saveResearch,
   saveResumeProject,
   dataDirectory,
   getApplication,
@@ -40,7 +42,8 @@ import { OUTCOME_STAGES } from './outcomes.js';
 import { compileLatex, importLatexProject, latexToText, tailorLatexProject } from './latex.js';
 import { llmConfig, providerLabel } from './llm.js';
 import { readZip, writeZip } from './zip.js';
-import { renderView, renderJobs, renderSources, renderDraft, renderJob, renderCvText, renderAssist, renderCounts, renderActivity, renderLatexStatus } from './views.js';
+import { runResearch, searchConfig } from './research.js';
+import { renderView, renderJobs, renderSources, renderDraft, renderJob, renderCvText, renderAssist, renderCounts, renderActivity, renderLatexStatus, renderResearchRun } from './views.js';
 
 const require = createRequire(import.meta.url);
 const port = Number(process.env.PORT || 3000);
@@ -67,6 +70,11 @@ const draftSchema = z.object({
   recruiterMessage: z.string().trim().min(20).max(4000),
   coverLetter: z.string().trim().min(100).max(12000),
 });
+const researchSchema = z.object({
+  goal: z.string().trim().min(5).max(500),
+  jobId: z.coerce.number().int().positive().optional(),
+});
+let researchRunning = false;
 const outcomeSchema = z.object({
   outcome: z.enum(OUTCOME_STAGES),
   detail: z.string().trim().max(500).default(''),
@@ -110,7 +118,7 @@ app.get('/views/jobs/:id', (request, response) => {
 });
 
 app.get('/views/:view', (request, response) => {
-  if (!['jobs', 'review', 'applications', 'profile'].includes(request.params.view)) {
+  if (!['jobs', 'review', 'applications', 'profile', 'research'].includes(request.params.view)) {
     return response.status(404).json({ error: 'View not found' });
   }
   sendView(response, request.params.view);
@@ -222,6 +230,28 @@ app.post('/api/search', async (request, response) => {
   };
   if (isHtmx(request)) return sendView(response, 'jobs', { ...dashboardState(), searchResult: report, search });
   response.json(report);
+});
+
+app.get('/api/research', (_request, response) => response.json(listResearch()));
+
+app.post('/api/research', async (request, response) => {
+  const body = { ...request.body };
+  if (body.jobId === '' || body.jobId === undefined) delete body.jobId;
+  const input = researchSchema.parse(body);
+  const job = input.jobId ? getJob(input.jobId) : null;
+  if (input.jobId && !job) return response.status(404).json({ error: 'Job not found' });
+  if (researchRunning) return response.status(429).json({ error: 'Research is already running. Wait for it to finish.' });
+  researchRunning = true;
+  let run;
+  try {
+    const result = await runResearch({ goal: input.goal, job, profile: getProfile() });
+    run = saveResearch(input.goal, job?.id ?? null, result);
+  } finally {
+    researchRunning = false;
+  }
+  if (isHtmx(request) && request.body?.view === 'research') return sendView(response.status(201), 'research');
+  if (isHtmx(request)) return response.status(201).type('html').send(renderResearchRun(run));
+  response.status(201).json(run);
 });
 
 app.post('/api/jobs/:id/prepare', async (request, response) => {
@@ -386,6 +416,7 @@ function dashboardState() {
   return {
     profile: getProfile(), sources: listSources(), jobs: listJobs(), applications: listApplications(),
     metrics: getApplicationMetrics(), activity: listApplicationEvents(), resume: resumeProjectSummary(),
+    research: listResearch(), searchProvider: searchConfig().provider,
   };
 }
 

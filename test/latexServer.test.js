@@ -171,3 +171,11 @@ test('a missing Ollama model gives a clear error and creates no application', as
   assert.match(result.body.error, /ollama pull test-model/);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM applications WHERE job_id = ?').get(jobId).count, 0);
 });
+
+test('research explains that web search is off instead of calling the model', async () => {
+  const before = prompts.length;
+  const result = await api('/api/research', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ goal: 'Research Example Corp' }) });
+  assert.equal(result.status, 400);
+  assert.match(result.body.error, /Web search is off/);
+  assert.equal(prompts.length, before);
+});

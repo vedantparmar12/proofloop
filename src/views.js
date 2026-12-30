@@ -58,6 +58,9 @@ export function renderView(view, state) {
     case 'profile':
       content = renderProfile(state);
       break;
+    case 'research':
+      content = renderResearch(state);
+      break;
     default:
       throw new Error('Unknown view');
   }
@@ -154,7 +157,7 @@ export function renderJob(job) {
     <h2>${escapeHtml(job.title)}</h2>
     <p>${escapeHtml(job.location)}</p>
     <div class="job-description">${escapeHtml(job.description || 'Description unavailable. Review the original posting manually; a draft cannot be prepared.')}</div>
-    <div class="detail-actions"><a class="button ghost" href="${safeUrl(job.url)}" target="_blank" rel="noopener noreferrer">Original posting</a>${job.application_id || !job.description.trim() ? '' : `<button type="button" class="button primary" data-action="prepare" data-id="${escapeHtml(job.id)}" hx-post="/api/jobs/${urlId(job.id)}/prepare" hx-target="#dashboard" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this, .nav-item">Prepare application</button>`}</div>`;
+    <div class="detail-actions"><a class="button ghost" href="${safeUrl(job.url)}" target="_blank" rel="noopener noreferrer">Original posting</a>${job.application_id || !job.description.trim() ? '' : `<button type="button" class="button primary" data-action="prepare" data-id="${escapeHtml(job.id)}" hx-post="/api/jobs/${urlId(job.id)}/prepare" hx-target="#dashboard" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this, .nav-item">Prepare application</button>`}<button type="button" class="button secondary" data-action="research" data-id="${escapeHtml(job.id)}" hx-post="/api/research" hx-vals="${escapeHtml(JSON.stringify({ jobId: job.id, goal: `Research ${job.company} and the ${job.title} role, and plan how I should apply`, view: 'research' }))}" hx-target="#dashboard" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this, .nav-item">Research</button></div>`;
 }
 
 export function renderCvText(text) {
@@ -363,4 +366,37 @@ function renderLatexReport(stored) {
   if (report.rejected?.length) lines.push(`<li class="ats-warn"><strong>Edits skipped</strong><span>${report.rejected.length} unsafe or unmatched edits were skipped.</span></li>`);
   for (const warning of report.warnings || []) lines.push(`<li class="ats-warn"><strong>Check</strong><span>${escapeHtml(warning)}</span></li>`);
   return `<div class="ats-panel ats-${status} latex-report"><div class="ats-heading"><strong>LaTeX tailoring</strong><span class="ats-status ats-${status}">${compile.ok ? 'Compiled' : 'Needs attention'}</span></div><ul class="ats-checks">${lines.join('')}</ul></div>`;
+}
+
+function renderResearch(state) {
+  const provider = state.searchProvider || 'none';
+  const runs = state.research || [];
+  return `
+    <div class="page-heading"><div><p class="eyebrow">RESEARCH AGENT</p><h1>Know the company before you apply.</h1><p>Your model plans searches, ProofLoop reads the pages, and the model writes cited findings and a plan. It only reads; it never applies or contacts anyone.</p></div></div>
+    <form id="research-form" class="panel" hx-post="/api/research" hx-target="#research-list" hx-swap="afterbegin" hx-sync="this:drop" hx-disabled-elt="#research-form button, .nav-item">
+      <label>What should I find out?<textarea name="goal" rows="3" required minlength="5" maxlength="500" placeholder="Which Bengaluru fintech companies hire backend engineers with Go, and what do they ask in interviews?"></textarea></label>
+      <p class="hint">Search: ${provider === 'none' ? 'off. Run a local SearXNG and set SEARXNG_URL, or set SEARCH_PROVIDER=ollama with OLLAMA_API_KEY.' : escapeHtml(provider)}. Searches send only your question's search terms, not your CV.</p>
+      <button class="button primary" type="submit"${provider === 'none' ? ' disabled' : ''}>Research</button>
+    </form>
+    <div id="research-list" class="research-list">${runs.map(renderResearchRun).join('') || ''}</div>`;
+}
+
+export function renderResearchRun(run) {
+  const result = run.result || {};
+  const sources = result.sources || [];
+  const cite = (numbers) => (numbers || []).map((n) => {
+    const source = sources.find((item) => item.n === n);
+    return source ? `<a class="cite" href="${safeUrl(source.url)}" target="_blank" rel="noopener noreferrer">[${escapeHtml(n)}]</a>` : '';
+  }).join('');
+  return `
+    <article class="panel research-run" id="research-${escapeHtml(run.id)}">
+      <p class="eyebrow">${escapeHtml(run.created_at)} (UTC)</p>
+      <h2>${escapeHtml(run.goal)}</h2>
+      <p>${escapeHtml(result.summary)}</p>
+      ${result.findings?.length ? `<h3>Findings</h3><ul>${result.findings.map((item) => `<li>${escapeHtml(item.point)} ${cite(item.sources)}</li>`).join('')}</ul>` : ''}
+      ${result.plan?.length ? `<h3>Plan</h3><ol>${result.plan.map((item) => `<li><strong>${escapeHtml(item.step)}</strong>${item.why ? ` <span class="hint">${escapeHtml(item.why)}</span>` : ''}</li>`).join('')}</ol>` : ''}
+      ${result.risks?.length ? `<h3>Double-check</h3><ul>${result.risks.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>` : ''}
+      ${sources.length ? `<details><summary>Sources (${sources.length})</summary><ol>${sources.map((item) => `<li><a href="${safeUrl(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.title || item.url)}</a></li>`).join('')}</ol></details>` : ''}
+      ${result.notes?.length ? `<p class="hint">${result.notes.map(escapeHtml).join(' · ')}</p>` : ''}
+    </article>`;
 }
