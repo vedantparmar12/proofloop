@@ -111,6 +111,16 @@ The honest ways to see fewer checks are built in: fewer and slower requests, API
 
 Bypass tools exist (paid solving services, solver libraries, stealth and fingerprint-spoofing browser plugins). ProofLoop does not use them: they break the sites' terms, can get your accounts banned or flagged, and their whole purpose is to evade the checks sites use to tell people from bots.
 
+## Phase 6: quality, smarter matching, answers, analytics, setup
+
+| Feature | How it works | Limits |
+| --- | --- | --- |
+| Resume quality check | Each tailored resume is compared with your master resume and the job, at drafting and on every save. It flags job keywords and numbers that appear only in the tailored version (possible invented facts), other new names or tools, supported keywords that were dropped, and gaps. Score out of 100 in Review. | Word-level, not meaning-level: a reworded true claim can be flagged, and a false claim in familiar words can pass. Advisory; never blocks approval. |
+| Smarter match scores | With Ollama (or `SEMANTIC_MATCH=1`), your resume and each open job are embedded with `EMBED_MODEL` (default `nomic-embed-text`), compared by cosine similarity, and blended 50/50 (`SEMANTIC_WEIGHT`) with the keyword score after each scan or with `POST /api/rerank`. Vectors are cached in SQLite. Hover a score to see both parts. | Falls back to keyword scores, with the reason shown, if the model is missing. |
+| Screening answer bank | Save answers in Profile. After assisted apply fills a form, empty questions are matched to saved answers (including different wordings of sponsorship, work authorisation, salary, notice period, relocation, and so on). Each suggestion has its own Fill button and confirmation; nothing is filled without it. Select boxes only take an answer that is one of their options. | Checkboxes and radio buttons are left to you. Suggestions appear for single assisted apply, not the batch queue. |
+| Response-rate analytics | Applications shows reply and interview rates by source, resume version (a short fingerprint of the master resume or LaTeX project used) and match band. Only confirmed submissions and outcomes you recorded count; groups under 5 are marked "few". | Applications made before this update show as "(earlier)". |
+| Setup check | `bun run setup` (or Profile → Run setup check) checks Bun, the data folder, Ollama and its models, Gemini CLI, a LaTeX compiler, Chrome and web search, and prints the fix command for Windows, macOS or Linux. `bun run setup --pull` downloads missing Ollama models. | It installs nothing else for you. |
+
 ## Edge-case review (Dec 30)
 
 Fixed after a full review of this branch:

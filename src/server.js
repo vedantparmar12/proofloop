@@ -8,6 +8,9 @@ import { z } from 'zod';
 import {
   addSource,
   addSourceIfNew,
+  setJobScores,
+  setApplicationExtras,
+  submittedForAnalytics,
   httpCacheStore,
   clearResumeProject,
   createApplication,
@@ -45,14 +48,20 @@ import { jobspySearchSchema, searchJobspy } from './jobspy.js';
 import { rankJob } from './matcher.js';
 import { createDraft } from './gemini.js';
 import { createCvPdf, extractCvText, inspectCvPdf } from './documents.js';
-import { assistApplication } from './assistedApply.js';
+import { assistApplication, fillAnswer, getQuestions } from './assistedApply.js';
 import { OUTCOME_STAGES } from './outcomes.js';
 import { compileLatex, importLatexProject, latexToText, tailorLatexProject } from './latex.js';
 import { llmConfig, providerLabel } from './llm.js';
 import { readZip, writeZip } from './zip.js';
+import { checkResumeQuality } from './quality.js';
+import { responseAnalytics } from './analytics.js';
+import { semanticConfig, semanticRank } from './semantic.js';
+import { deleteAnswer, getAnswer, listAnswers, saveAnswer, suggestAnswers } from './answers.js';
+import { runSetupChecks } from './setup.js';
+import { createHash } from 'node:crypto';
 import { runResearch, searchConfig } from './research.js';
 import { BATCH_LIMIT, annotateDuplicates, assistQueue, duplicateKey, pickJobsToPrepare, prepareBatch } from './queue.js';
-import { renderView, renderJobs, renderSources, renderDraft, renderJob, renderCvText, renderAssist, renderCounts, renderActivity, renderLatexStatus, renderResearchRun, renderQueueResult, renderManualKit, renderDiscoverResult, renderVault } from './views.js';
+import { renderView, renderJobs, renderSources, renderDraft, renderJob, renderCvText, renderAssist, renderCounts, renderActivity, renderLatexStatus, renderResearchRun, renderQueueResult, renderManualKit, renderDiscoverResult, renderVault, renderAnswers, renderSuggestions, renderSetup } from './views.js';
 
 const require = createRequire(import.meta.url);
 const port = Number(process.env.PORT || 3000);
@@ -335,11 +344,18 @@ app.post('/api/scan', async (request, response) => {
   response.json({ results });
 });
 
+app.post('/api/rerank', async (request, response) => {
+  const ranking = await rerankOpenJobs({ force: true });
+  if (isHtmx(request)) return sendView(response, 'jobs', { ...dashboardState(), scanResults: [ranking] });
+  response.json(ranking);
+});
+
 app.post('/api/search', async (request, response) => {
   const search = jobspySearchSchema.parse(request.body);
   const result = await searchJobspy(search);
   const profile = getProfile();
   for (const job of result.jobs) upsertJob(job, rankJob(profile, job));
+  await rerankOpenJobs();
   const report = {
     source: `jobspy:${search.site}`, count: result.jobs.length, skipped: result.skipped,
     errors: Object.values(result.errors), warnings: Object.values(result.warnings).flat(),
@@ -347,6 +363,8 @@ app.post('/api/search', async (request, response) => {
   if (isHtmx(request)) return sendView(response, 'jobs', { ...dashboardState(), searchResult: report, search });
   response.json(report);
 });
+
+app.get('/api/analytics', (_request, response) => response.json(responseAnalytics(submittedForAnalytics())));
 
 app.get('/api/tracker', (_request, response) => {
   const jobs = annotateDuplicates(listJobs());
@@ -469,7 +487,9 @@ app.put('/api/applications/:id', async (request, response) => {
   const draft = draftSchema.parse(request.body);
   const { pdfPath, report } = await rebuildCv(application, draft.tailoredCv);
   const atsCheck = await inspectCvPdf(pdfPath, getProfile());
-  const updated = updateDraft(id, draft, path.basename(pdfPath), atsCheck, report);
+  updateDraft(id, draft, path.basename(pdfPath), atsCheck, report);
+  setApplicationExtras(id, { qualityCheck: qualityFor(application, draft.tailoredCv) });
+  const updated = getApplication(id);
   if (isHtmx(request)) return response.type('html').send(renderDraft(updated));
   response.json(updated);
 });
@@ -484,6 +504,7 @@ app.post('/api/applications/:id/approve', async (request, response) => {
     const { pdfPath, report } = await rebuildCv(application, draft.tailoredCv);
     const atsCheck = await inspectCvPdf(pdfPath, getProfile());
     updateDraft(id, draft, path.basename(pdfPath), atsCheck, report);
+    setApplicationExtras(id, { qualityCheck: qualityFor(application, draft.tailoredCv) });
   }
   const approved = setApplicationStatus(id, 'approved');
   if (isHtmx(request)) return sendView(response, 'applications');
@@ -496,8 +517,44 @@ app.post('/api/applications/:id/assist', async (request, response) => {
   if (!application) return response.status(404).json({ error: 'Application not found' });
   if (application.status !== 'approved') return response.status(409).json({ error: 'Approve the application before using assisted apply' });
   const result = await runAssist(application);
-  if (isHtmx(request)) return response.type('html').send(renderAssist(result) + `<div id="activity-list" hx-swap-oob="innerHTML">${renderActivity(listApplicationEvents())}</div>`);
-  response.json(result);
+  const suggestions = result.paused ? [] : suggestAnswers(getQuestions(id));
+  if (isHtmx(request)) return response.type('html').send(renderAssist(result) + renderSuggestions(id, suggestions) + `<div id="activity-list" hx-swap-oob="innerHTML">${renderActivity(listApplicationEvents())}</div>`);
+  response.json({ ...result, suggestions });
+});
+
+// Fills one saved answer into the open form after the person confirmed it.
+app.post('/api/applications/:id/fill-answer', async (request, response) => {
+  const id = idParameter(request.params.id);
+  const application = getApplication(id);
+  if (!application) return response.status(404).json({ error: 'Application not found' });
+  if (application.status !== 'approved') return response.status(409).json({ error: 'Approve the application before filling answers' });
+  const answer = getAnswer(z.coerce.number().int().positive().parse(request.body?.answerId));
+  if (!answer) return response.status(404).json({ error: 'Saved answer not found' });
+  const ref = z.string().regex(/^\d{1,4}$/).parse(String(request.body?.ref ?? ''));
+  await fillAnswer(id, ref, answer.answer);
+  recordApplicationEvent(id, 'assist_opened', 'One saved screening answer filled after your confirmation. Submission remains manual.');
+  if (isHtmx(request)) return response.type('html').send(`<p>Filled. Check it in Chrome.</p>`);
+  response.json({ filled: true });
+});
+
+app.get('/api/setup', async (request, response) => {
+  const report = await runSetupChecks();
+  if (isHtmx(request)) return response.type('html').send(renderSetup(report));
+  response.json(report);
+});
+
+app.get('/api/answers', (_request, response) => response.json(listAnswers()));
+
+app.post('/api/answers', (request, response) => {
+  const saved = saveAnswer({ question: request.body?.question, answer: request.body?.answer, id: request.body?.id ? Number(request.body.id) : null });
+  if (isHtmx(request)) return response.status(201).type('html').send(renderAnswers(listAnswers()));
+  response.status(201).json(saved);
+});
+
+app.delete('/api/answers/:id', (request, response) => {
+  deleteAnswer(idParameter(request.params.id));
+  if (isHtmx(request)) return response.type('html').send(renderAnswers(listAnswers()));
+  response.status(204).end();
 });
 
 app.post('/api/applications/:id/submit', (request, response) => {
@@ -583,7 +640,7 @@ function dashboardState() {
   return {
     profile: getProfile(), sources: listSources(), jobs: annotateDuplicates(listJobs()), applications: listApplications(),
     metrics: getApplicationMetrics(), activity: listApplicationEvents(), resume: resumeProjectSummary(),
-    research: listResearch(), searchProvider: searchConfig().provider, failures: listFailures(), vault: vaultStatus(),
+    research: listResearch(), searchProvider: searchConfig().provider, failures: listFailures(), vault: vaultStatus(), analytics: responseAnalytics(submittedForAnalytics()), answers: listAnswers(),
   };
 }
 
@@ -686,7 +743,7 @@ async function scanAllSources() {
       }
       return { source: `${source.type}:${source.slug}`, count: jobs.length };
     }));
-    return settled.map((result, index) => {
+    const results = settled.map((result, index) => {
       const target = `${sources[index].type}:${sources[index].slug}`;
       if (result.status === 'fulfilled') {
         resolveFailures({ stage: 'scan', target });
@@ -695,6 +752,9 @@ async function scanAllSources() {
       recordFailure({ stage: 'scan', target, reason: result.reason.message });
       return { source: target, error: result.reason.message };
     });
+    const ranking = await rerankOpenJobs();
+    if (ranking) results.push(ranking);
+    return results;
   })();
   try {
     return await scanRunning;
@@ -738,14 +798,24 @@ async function prepareApplicationUntracked(job) {
       const tailored = await tailorLatexProject(project, profile, job);
       const artifacts = await saveLatexArtifacts(randomUUID(), tailored, project.mainFile);
       const atsCheck = await inspectCvPdf(artifacts.pdfPath, profile);
-      return createApplication(job.id, { ...letters, tailoredCv: tailored.source }, path.basename(artifacts.pdfPath), atsCheck, {
+      const created = createApplication(job.id, { ...letters, tailoredCv: tailored.source }, path.basename(artifacts.pdfPath), atsCheck, {
         zipPath: path.basename(artifacts.zipPath), report: artifacts.report,
       });
+      setApplicationExtras(created.id, {
+        resumeVersion: `latex:${shortHash(stored.zip)}`,
+        qualityCheck: checkResumeQuality(latexToText(project.source), latexToText(tailored.source), job),
+      });
+      return getApplication(created.id);
     }
     const draft = await createDraft(profile, job);
     const pdfPath = await createCvPdf(draft.tailoredCv, `${randomUUID()}.pdf`);
     const atsCheck = await inspectCvPdf(pdfPath, profile);
-    return createApplication(job.id, draft, path.basename(pdfPath), atsCheck);
+    const created = createApplication(job.id, draft, path.basename(pdfPath), atsCheck);
+    setApplicationExtras(created.id, {
+      resumeVersion: `cv:${shortHash(profile.cv_text)}`,
+      qualityCheck: checkResumeQuality(profile.cv_text, draft.tailoredCv, job),
+    });
+    return getApplication(created.id);
   } finally {
     preparing.delete(key);
   }
@@ -775,4 +845,29 @@ async function runAssist(application) {
     ? `Paused: ${result.paused}${result.challenge ? ` (${result.challenge})` : ''}. No submission was recorded.`
     : `${result.filledFields} fields filled; ${result.cvAttached ? 'CV attached' : 'no new attachment'}. Submission remains manual.`);
   return result;
+}
+
+function shortHash(value) {
+  return createHash('sha256').update(value || '').digest('hex').slice(0, 8);
+}
+
+function qualityFor(application, tailoredCv) {
+  const job = getJob(application.job_id);
+  if (application.cv_format === 'latex') {
+    const stored = getResumeProject();
+    const base = stored ? loadResumeProject(stored).source : '';
+    return checkResumeQuality(base ? latexToText(base) : getProfile().cv_text, latexToText(tailoredCv), job);
+  }
+  return checkResumeQuality(getProfile().cv_text, tailoredCv, job);
+}
+
+// Re-scores open jobs with the local embedding model; quiet when it is off.
+async function rerankOpenJobs({ force = false } = {}) {
+  const config = semanticConfig();
+  if (!config.enabled && !force) return null;
+  const jobs = listJobs().filter((job) => job.status === 'new' && String(job.description || '').trim()).slice(0, 500);
+  const result = await semanticRank(getProfile(), jobs, { config: force ? { ...config, enabled: true } : config });
+  if (!result.ok) return { source: 'Smart ranking', error: result.reason };
+  for (const item of result.ranked) setJobScores(item.id, item);
+  return { source: 'Smart ranking', count: result.ranked.length };
 }

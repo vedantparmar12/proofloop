@@ -131,3 +131,19 @@ test('refuses requests that use another host name (DNS rebinding)', async () => 
   assert.equal(status, 403);
   assert.equal((await api('/api/health')).status, 200);
 });
+
+test('answer bank, analytics and setup check endpoints', async () => {
+  const saved = await api('/api/answers', 'POST', { question: 'Do you require visa sponsorship?', answer: 'No' });
+  assert.equal(saved.status, 201);
+  assert.equal((await api('/api/answers')).body.length, 1);
+  assert.equal((await api('/api/answers', 'POST', { question: 'x', answer: '' })).status, 400);
+  assert.equal((await api(`/api/answers/${saved.body.id}`, 'DELETE')).status, 204);
+  const analytics = await api('/api/analytics');
+  assert.equal(analytics.status, 200);
+  assert.ok(analytics.body.total.submitted >= 1, 'the confirmed application from the earlier test counts');
+  const setup = await api('/api/setup');
+  assert.equal(setup.status, 200);
+  assert.ok(setup.body.checks.some((check) => check.id === 'latex'));
+  const applications = await fetch(`${baseUrl}/views/applications`, { headers: { 'HX-Request': 'true' } }).then((response) => response.text());
+  assert.match(applications, /What gets replies/);
+});

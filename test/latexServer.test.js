@@ -141,6 +141,10 @@ test('uploads an Overleaf ZIP, tailors it with Ollama, compiles it, and keeps it
   assert.equal(report.applied.length, 1);
   assert.equal(report.plainPdf, false);
   assert.equal(JSON.parse(prepared.body.ats_check).status, 'pass');
+  assert.match(prepared.body.resume_version, /^latex:[0-9a-f]{8}$/);
+  const quality = JSON.parse(prepared.body.quality_check);
+  assert.ok(['pass', 'warn', 'fail'].includes(quality.status));
+  assert.equal(quality.checks.length, 5);
   assert.ok(prompts.some((prompt) => prompt.includes('The CV itself is tailored separately')));
 
   const zip = await api(`/api/applications/${prepared.body.id}/latex`);

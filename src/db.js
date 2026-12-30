@@ -89,6 +89,14 @@ try {
       ALTER TABLE sources_migrated RENAME TO sources;
     `);
   }
+  // Which base resume an application used, and its quality check.
+  for (const [name, sql] of [
+    ['resume_version', "ALTER TABLE applications ADD COLUMN resume_version TEXT NOT NULL DEFAULT ''"],
+    ['quality_check', "ALTER TABLE applications ADD COLUMN quality_check TEXT NOT NULL DEFAULT ''"],
+  ]) if (!applicationColumns.some((column) => column.name === name)) db.exec(sql);
+  const jobColumns = db.prepare('PRAGMA table_info(jobs)').all();
+  if (!jobColumns.some((column) => column.name === 'heuristic_score')) db.exec('ALTER TABLE jobs ADD COLUMN heuristic_score INTEGER');
+  if (!jobColumns.some((column) => column.name === 'semantic_score')) db.exec('ALTER TABLE jobs ADD COLUMN semantic_score INTEGER');
   // LaTeX resumes: the tailored .tex lives in tailored_cv and the project ZIP on disk.
   if (!applicationColumns.some((column) => column.name === 'cv_format')) {
     db.exec("ALTER TABLE applications ADD COLUMN cv_format TEXT NOT NULL DEFAULT 'markdown'");
@@ -260,8 +268,8 @@ export function removeSource(id) {
 
 export function upsertJob(job, match) {
   db.prepare(`
-    INSERT INTO jobs (source, source_job_id, company, title, location, url, description, posted_at, match_score, matched_terms)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO jobs (source, source_job_id, company, title, location, url, description, posted_at, match_score, matched_terms, heuristic_score)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(source, source_job_id) DO UPDATE SET
       company = excluded.company,
       title = excluded.title,
@@ -270,6 +278,8 @@ export function upsertJob(job, match) {
       description = excluded.description,
       posted_at = excluded.posted_at,
       match_score = excluded.match_score,
+      heuristic_score = excluded.match_score,
+      semantic_score = NULL,
       matched_terms = excluded.matched_terms
   `).run(
     job.source,
@@ -282,6 +292,7 @@ export function upsertJob(job, match) {
     job.postedAt,
     match.score,
     JSON.stringify(match.matchedTerms),
+    match.score,
   );
 }
 
@@ -553,3 +564,28 @@ export const httpCacheStore = {
     db.prepare("DELETE FROM http_cache WHERE stored_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-14 days')").run();
   },
 };
+
+export function setApplicationExtras(id, { resumeVersion, qualityCheck } = {}) {
+  if (resumeVersion !== undefined) db.prepare('UPDATE applications SET resume_version = ? WHERE id = ?').run(resumeVersion, id);
+  if (qualityCheck !== undefined) db.prepare('UPDATE applications SET quality_check = ? WHERE id = ?').run(JSON.stringify(qualityCheck), id);
+}
+
+/** Submitted applications with what the analytics group by, plus their outcome events. */
+export function submittedForAnalytics() {
+  const rows = db.prepare(`
+    SELECT applications.id, applications.cv_format, applications.resume_version, jobs.source, jobs.match_score
+    FROM applications JOIN jobs ON jobs.id = applications.job_id
+    WHERE applications.status = 'submitted'
+  `).all();
+  const events = db.prepare("SELECT application_id, kind FROM application_events WHERE kind LIKE 'outcome%' ORDER BY id").all();
+  const byApplication = new Map();
+  for (const event of events) {
+    if (!byApplication.has(event.application_id)) byApplication.set(event.application_id, []);
+    byApplication.get(event.application_id).push(event.kind);
+  }
+  return rows.map((row) => ({ ...row, outcomes: byApplication.get(row.id) || [] }));
+}
+
+export function setJobScores(id, { heuristic, semantic, match }) {
+  db.prepare('UPDATE jobs SET heuristic_score = ?, semantic_score = ?, match_score = ? WHERE id = ?').run(heuristic, semantic, match, id);
+}

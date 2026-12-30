@@ -91,6 +91,15 @@ Gemini CLI is an external tool with its own upstream runtime requirements. Proof
 > [!NOTE]
 > ProofLoop does not require a Gemini Developer API key. Access, quotas, and subscription eligibility depend on your Google account and CLI authentication method; an existing subscription is not a guarantee of unlimited usage.
 
+### 1b. Check your setup
+
+```bash
+bun install --frozen-lockfile
+bun run setup          # add --pull to download missing Ollama models
+```
+
+It lists anything missing with the command to fix it on your system.
+
 ### 2. Install and run
 
 ```bash
@@ -173,6 +182,13 @@ Run a local [SearXNG](https://docs.searxng.org) with its JSON format enabled and
 - **Discover career sites** (Profile & sources): paste company websites, one per line. ProofLoop reads each site politely (robots.txt, a pause between requests, a few pages per company), finds its job platform, including **Workday**, or reads schema.org job listings from its careers page, and adds everything as sources. With web search set up, enter a role to find company boards on each platform.
 - **Saved logins** (Profile & sources): create a vault with a passphrase, then save logins per site. They are encrypted on your computer. Assisted apply signs in only on that exact site over https, tries once, and still stops for CAPTCHAs and codes. LinkedIn and Indeed forbid automated sign-in, so don't save logins for them.
 - **Tracker**: every job found and its stage, plus every failed or paused link with the reason. **Fill manually** opens a kit with the link, your details, the cover letter and the tailored CV, ready to copy or upload.
+
+### Quality, matching, answers and analytics
+
+- **Resume quality check** (Review): flags job keywords and numbers in a tailored resume that aren't in your master resume, dropped keywords, and gaps.
+- **Smarter match scores**: with Ollama, jobs are also ranked by meaning using a local embedding model (`ollama pull nomic-embed-text`).
+- **Screening answers** (Profile): save answers once; after assisted apply, ProofLoop suggests matching answers and fills each only when you press Fill and confirm.
+- **What gets replies** (Applications): reply and interview rates by source, resume version and match score.
 
 See [docs/PLAN.md](docs/PLAN.md) for the design, edge cases, and what is deliberately not automated.
 
@@ -279,6 +295,7 @@ PROOFLOOP_URL=http://127.0.0.1:3000
 | `LATEX_TIMEOUT_MS` | LaTeX | Compile time limit; default 180000 (Tectonic's first run downloads packages). |
 | `OLLAMA_MAX_CTX` | Ollama | Largest context window ProofLoop asks for; default 65536. Lower it if your model or memory is smaller. |
 | `PROOFLOOP_BROWSER_CHANNEL` | Assisted apply | `chrome` (default) or `chromium` for Playwright's Chromium. |
+| `EMBED_MODEL` / `SEMANTIC_MATCH` / `SEMANTIC_WEIGHT` | Matching | Embedding model (default `nomic-embed-text`); `1`/`0` to force on or off (on by default with Ollama); share of the meaning score, default 0.5. |
 | `PROOFLOOP_VAULT_PASSPHRASE` | Saved logins | Optional: unlock the vault at start. Safer to unlock in the dashboard instead. |
 | `JOBSPY_PYTHON` | Discovery | Optional absolute path to a Python executable with JobSpy installed; defaults to the isolated environment under `DATA_DIRECTORY/jobspy-venv`. |
 
@@ -342,6 +359,11 @@ proofloop/
 │   ├── vault.js              Encrypted saved logins (scrypt + AES-256-GCM)
 │   ├── http.js               Per-host queues, backoff with jitter, Retry-After, caching
 │   ├── challenge.js          CAPTCHA and bot-check detection (detect and pause only)
+│   ├── quality.js            Tailored-resume fact and keyword check
+│   ├── semantic.js           Local embedding match scores
+│   ├── answers.js            Screening answer bank and matching
+│   ├── analytics.js          Reply and interview rates
+│   ├── setup.js              Setup check (bun run setup)
 │   ├── documents.js          CV text extraction, PDF generation, and ATS checks
 │   ├── assistedApply.js      Visible Chrome sessions and conservative prefill
 │   └── cli.js                Local API command-line client

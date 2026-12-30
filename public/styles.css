@@ -256,3 +256,8 @@ textarea.code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, mono
 .kit { display: grid; gap: 10px; margin: 14px 0; }
 .kit-field { display: grid; grid-template-columns: 140px 1fr auto; gap: 8px; align-items: start; }
 @media (max-width: 640px) { .failure-item { flex-direction: column; } .kit-field { grid-template-columns: 1fr; } }
+.analytics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.analytics-grid h3 { font-size: 14px; margin: 0 0 6px; }
+.suggestions { margin-top: 10px; display: grid; gap: 8px; }
+.suggestion { display: flex; justify-content: space-between; gap: 12px; align-items: center; border: 1px solid #e3e7ec; border-radius: 8px; padding: 8px 10px; }
+.suggestion .hint { display: block; }

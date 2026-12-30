@@ -16,7 +16,7 @@ export function renderView(view, state) {
           <button type="button" class="button primary" data-action="scan" hx-post="/api/scan" hx-target="#dashboard" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this, .nav-item">Scan sources</button></div>
         </div>
         ${renderSearch(state)}
-        <div id="scan-results" class="scan-results" ${state.scanResults ? '' : 'hidden'}>${(state.scanResults || []).map((item) => `<p><strong>${escapeHtml(item.source)}</strong>: ${item.error ? escapeHtml(item.error) : `${escapeHtml(item.count)} openings found`}</p>`).join('')}</div>
+        <div id="scan-results" class="scan-results" ${state.scanResults ? '' : 'hidden'}>${(state.scanResults || []).map((item) => `<p><strong>${escapeHtml(item.source)}</strong>: ${item.error ? escapeHtml(item.error) : item.source === 'Smart ranking' ? `${escapeHtml(item.count)} jobs re-ranked by meaning` : `${escapeHtml(item.count)} openings found`}</p>`).join('')}</div>
         <form id="job-filters" class="toolbar" hx-get="/views/jobs/list" hx-target="#jobs-list" hx-swap="innerHTML" hx-trigger="input changed delay:250ms, change, submit" hx-sync="this:replace">
           <label class="search"><span class="sr-only">Search jobs</span><input name="q" id="job-search" type="search" placeholder="Search title or company…"></label>
           <select name="filter" id="job-filter" aria-label="Filter jobs"><option value="new">Open matches</option><option value="all">All jobs</option><option value="skipped">Skipped</option></select>
@@ -55,6 +55,7 @@ export function renderView(view, state) {
           <p class="hint">Outcomes are saved locally. ProofLoop does not contact employers, send follow-ups or detect replies.</p>
         </div>
         ${state.applications.filter((item) => item.status === 'approved').length > 1 ? '<div class="batch-bar"><span class="hint">Open approved applications one at a time. ProofLoop stops at any login, CAPTCHA or unknown form so you can handle it, and never presses Submit.</span><button type="button" class="button secondary small" data-action="batch-assist" hx-post="/api/batch/assist" hx-target="#assist-result" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this, .nav-item" hx-confirm="Open each approved application in Chrome in turn and fill recognised fields? This shares your contact details, cover letters and CVs with those portals. Continue only where automated prefill is permitted.">Open approved in turn</button></div>' : ''}
+        ${renderAnalytics(state.analytics)}
         <div id="assist-result" class="scan-results" role="status"></div>
         <div id="applications-list" class="applications-list">${state.applications.length ? state.applications.map(renderApplication).join('') : emptyState('No applications yet', 'Approved and submitted applications will appear here.')}</div>
         <div class="panel activity-panel"><div class="panel-heading"><div><h2>Application activity</h2><p>Newest first · saved locally · times in UTC</p></div></div><div id="activity-list">${renderActivity(state.activity)}</div></div>`;
@@ -115,7 +116,7 @@ export function renderJobs(state, query = {}) {
     const review = !applicationStatus || applicationStatus === 'draft';
     return `
       <article class="job-card">
-        <div class="match-score" style="--score:${matchScore(job.match_score)}"><span>${escapeHtml(job.match_score)}%</span></div>
+        <div class="match-score" style="--score:${matchScore(job.match_score)}"${job.semantic_score !== null && job.semantic_score !== undefined ? ` title="Keywords ${escapeHtml(job.heuristic_score)}% · meaning ${escapeHtml(job.semantic_score)}%"` : ''}><span>${escapeHtml(job.match_score)}%</span></div>
         <div>
           <div class="job-company">${escapeHtml(job.company)} · ${escapeHtml(job.source)}</div>
           <h3>${escapeHtml(job.title)}</h3>
@@ -153,6 +154,7 @@ export function renderDraft(application) {
         <label>Cover letter<textarea name="coverLetter" rows="9" required minlength="100" maxlength="12000">${escapeHtml(application.cover_letter)}</textarea></label>
       </div>
       ${application.cv_format === 'latex' ? renderLatexReport(application.latex_report) : ''}
+      ${renderQualityCheck(application.quality_check)}
       ${renderAtsCheck(application.ats_check)}
       <div class="review-actions"><a class="text-link" href="${endpoint}/pdf">Download ATS PDF</a>${application.cv_format === 'latex' ? ` <a class="text-link" href="${endpoint}/latex">Download LaTeX ZIP</a>` : ''}<div><button type="submit" class="button ghost" data-action="save-draft" data-id="${id}">Save edits</button><button type="button" class="button primary" data-action="approve" data-id="${id}" hx-post="${endpoint}/approve" hx-include="closest form" hx-target="#dashboard" hx-swap="innerHTML" hx-validate="true" hx-confirm="Approve this reviewed application?">Approve application</button></div></div>
     </form>`;
@@ -328,6 +330,8 @@ function renderProfile(state) {
           <label>Company board slug<input name="slug" placeholder="company-name" pattern="[A-Za-z0-9_-]+" required maxlength="100"></label>
           <button class="button secondary" type="submit">Add source</button>
         </form>
+        <div class="panel" id="setup-panel"><div class="panel-heading"><div><h2>Setup check</h2><p>Checks the model, LaTeX compiler, browser and search ProofLoop uses, and shows the command to fix anything missing.</p></div></div><div id="setup-result"><button type="button" class="button secondary" hx-get="/api/setup" hx-target="#setup-result" hx-swap="innerHTML" hx-disabled-elt="this">Run setup check</button></div></div>
+        <div class="panel" id="answers-panel"><div class="panel-heading"><div><h2>Screening answers</h2><p>Write answers to common questions once. When a form asks something similar, ProofLoop suggests your answer and fills it only after you confirm that one answer.</p></div></div>${renderAnswers(state.answers || [])}</div>
         <div class="panel" id="vault-panel"><div class="panel-heading"><div><h2>Saved logins</h2><p>Job-site logins for assisted apply, encrypted on this computer with your passphrase. ProofLoop types a login only into that exact site over https, tries once per tab, and still stops for CAPTCHAs and sign-in codes.</p></div></div>${renderVault(state.vault || { initialized: false, unlocked: false, sites: [] })}</div>
         <form id="discover-form" class="panel" hx-post="/api/discover" hx-target="#discover-result" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="#discover-form button, .nav-item">
           <div class="panel-heading"><div><h2>Discover career sites</h2><p>ProofLoop reads each company's own site, finds its job platform (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Workday) or job listings, and adds them as sources. It follows robots.txt and pauses between requests.</p></div></div>
@@ -548,4 +552,47 @@ export function renderVault(status) {
       <button class="button secondary" type="submit">Save login</button>
       <button class="button ghost" type="button" hx-post="/api/vault/lock" hx-target="#vault" hx-swap="outerHTML">Lock</button>
     </form></div>`;
+}
+
+const QUALITY_LABELS = { pass: 'Looks faithful', warn: 'Check wording', fail: 'Check facts' };
+
+function renderQualityCheck(stored) {
+  let check;
+  try { check = stored ? JSON.parse(stored) : null; } catch { check = null; }
+  if (!check?.checks) return '';
+  return `<div class="ats-panel ats-${escapeHtml(check.status)} quality-panel">
+    <div class="ats-heading"><strong>Resume quality check · ${escapeHtml(check.score)}/100</strong><span class="ats-status ats-${escapeHtml(check.status)}">${QUALITY_LABELS[check.status] || ''}</span></div>
+    <p>Compares this version with your master resume and the job. It is a guide, not proof; you decide what is true.</p>
+    <ul class="ats-checks">${check.checks.map((item) => `<li class="ats-${['pass', 'warn', 'fail'].includes(item.status) ? item.status : 'warn'}"><strong>${escapeHtml(item.label)}</strong><span>${escapeHtml(item.detail)}</span></li>`).join('')}</ul>
+  </div>`;
+}
+
+function renderAnalytics(analytics) {
+  if (!analytics || !analytics.total?.submitted) return '';
+  const table = (title, rows) => `<div><h3>${escapeHtml(title)}</h3><table class="tracker-table"><thead><tr><th></th><th>Sent</th><th>Replies</th><th>Interviews</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${escapeHtml(row.key)}</td><td>${escapeHtml(row.submitted)}</td><td>${escapeHtml(row.replyRate)}%</td><td>${escapeHtml(row.interviewRate)}%${row.smallSample ? ' <span class="hint">few</span>' : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  return `<div class="panel analytics-panel" aria-label="Response rates"><div class="panel-heading"><div><h2>What gets replies</h2><p>${escapeHtml(analytics.total.replyRate)}% of ${escapeHtml(analytics.total.submitted)} confirmed applications got a reply, and ${escapeHtml(analytics.total.interviewRate)}% an interview. Rows marked "few" have under ${escapeHtml(analytics.minSample)} applications, so treat them as early signs.</p></div></div>
+    <div class="analytics-grid">${table('By source', analytics.source)}${table('By resume version', analytics.resume)}${table('By match score', analytics.match)}</div></div>`;
+}
+
+export function renderAnswers(answers) {
+  return `<div id="answers">
+    <div class="sources-list">${answers.length ? answers.map((item) => `<div class="source-item"><div><strong>${escapeHtml(item.question)}</strong><small>${escapeHtml(item.answer.length > 120 ? `${item.answer.slice(0, 120)}…` : item.answer)}</small></div><button type="button" class="icon-button" hx-delete="/api/answers/${urlId(item.id)}" hx-target="#answers" hx-swap="outerHTML" hx-confirm="Delete this saved answer?">Delete</button></div>`).join('') : '<p>No saved answers yet.</p>'}</div>
+    <form id="answer-add" hx-post="/api/answers" hx-target="#answers" hx-swap="outerHTML" hx-disabled-elt="#answer-add button">
+      <label>Question<input name="question" required minlength="3" maxlength="500" placeholder="Will you now or in the future require visa sponsorship?"></label>
+      <label>Your answer<textarea name="answer" rows="2" required maxlength="4000"></textarea></label>
+      <button class="button secondary" type="submit">Save answer</button>
+    </form></div>`;
+}
+
+export function renderSuggestions(applicationId, suggestions) {
+  if (!suggestions.length) return '';
+  return `<div class="suggestions"><p><strong>Saved answers that may fit this form.</strong> Check each one is true for this job before you fill it.</p>${suggestions.map((item) => `<div class="suggestion"><div><strong>${escapeHtml(item.label)}</strong><span class="hint">Your answer: ${escapeHtml(item.answer)} · ${escapeHtml(item.confidence)}% match</span></div><button type="button" class="button secondary small" hx-post="/api/applications/${urlId(applicationId)}/fill-answer" hx-vals="${escapeHtml(JSON.stringify({ ref: item.ref, answerId: item.answerId }))}" hx-target="this" hx-swap="outerHTML" hx-confirm="${escapeHtml(`Fill “${item.label}” with “${item.answer}”?`)}">Fill</button></div>`).join('')}</div>`;
+}
+
+export function renderSetup(report) {
+  const label = { ok: 'Ready', warn: 'Optional', missing: 'Missing' };
+  const tone = { ok: 'pass', warn: 'warn', missing: 'fail' };
+  return `<p><strong>${report.ready ? 'Everything needed is ready.' : 'Some things are missing.'}</strong></p>
+    <ul class="ats-checks">${report.checks.map((check) => `<li class="ats-${tone[check.status]}"><strong>${escapeHtml(check.label)} · ${label[check.status]}</strong><span>${escapeHtml(check.detail)}${check.fix ? `<br><code>${escapeHtml(check.fix)}</code>` : ''}</span></li>`).join('')}</ul>
+    <button type="button" class="button ghost small" hx-get="/api/setup" hx-target="#setup-result" hx-swap="innerHTML" hx-disabled-elt="this">Check again</button>`;
 }

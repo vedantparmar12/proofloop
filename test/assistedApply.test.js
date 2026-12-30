@@ -8,7 +8,7 @@ import path from 'node:path';
 
 const directory = await mkdtemp(path.join(tmpdir(), 'proofloop-assist-test-'));
 process.env.DATA_DIRECTORY = directory;
-const { assistApplication, closeAssistedBrowser } = await import('../src/assistedApply.js');
+const { assistApplication, closeAssistedBrowser, fillAnswer, getQuestions } = await import('../src/assistedApply.js');
 const { createCvPdf } = await import('../src/documents.js');
 const pdfPath = await createCvPdf('# Ada Lovelace\n\nBuilt analytical systems and improved reliability.', 'approved-cv.pdf');
 const profile = { name: 'Ada Lovelace', email: 'ada@example.com', phone: '+44 1234 567890', location: 'London' };
@@ -39,6 +39,16 @@ const server = createServer(async (request, response) => {
       response.writeHead(302, { location: '/secure' }).end();
     }
     return;
+  }
+  if (request.url === '/questions') {
+    visits += 1;
+    response.setHeader('content-type', 'text/html');
+    return response.end(`<!doctype html><form action="/submit" method="post">
+      <input name="email" type="email"><label for="r">Resume</label><input id="r" type="file" accept=".pdf">
+      <label for="q1">Will you require visa sponsorship?</label><input id="q1" name="q1">
+      <label for="q2">Notice period</label><select id="q2" name="q2"><option>Select</option><option>30 days</option><option>60 days</option></select>
+      <label for="q3">Anything else?</label><textarea id="q3" name="q3">already written</textarea>
+      <button type="submit">Submit</button></form>`);
   }
   if (request.url === '/signup') {
     response.setHeader('content-type', 'text/html');
@@ -174,6 +184,19 @@ test('signs in with the saved login for that site, returns to the posting and fi
   assert.equal(result.cvAttached, true);
   await observed;
   assert.equal(submissions, 0, 'signing in never submits the application');
+});
+
+test('lists empty screening questions and fills one only when asked', async () => {
+  const item = { ...application, id: 46, url: `${baseUrl}/questions` };
+  const result = await assistApplication(item, profile, pdfPath, { headless: true });
+  assert.equal(result.paused, null);
+  const questions = getQuestions(46);
+  assert.deepEqual(questions.map((question) => question.label), ['Will you require visa sponsorship?', 'Notice period']);
+  assert.deepEqual(questions[1].options, ['30 days', '60 days']);
+  await fillAnswer(46, questions[0].ref, 'No');
+  await fillAnswer(46, questions[1].ref, '30 days');
+  await assert.rejects(fillAnswer(46, '99', 'x'), /no longer on the page/);
+  assert.equal(submissions, 0, 'filling answers never submits');
 });
 
 test('never uses a saved login on a create-account form', async () => {

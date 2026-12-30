@@ -108,7 +108,59 @@ async function fillApplication(application, profile, pdfPath, options) {
     await field.setInputFiles(pdfPath, { timeout: 5000 });
     result.cvAttached = true;
   }
+  // Note the remaining empty questions so saved answers can be suggested.
+  session.questions = await collectQuestions(form).catch(() => []);
   return result;
+}
+
+const CONTACT_NAMES = /^(name|full_?name|first_?name|last_?name|email|e-?mail|phone|tel|location|city|cover_?letter|resume|cv)$/i;
+
+async function collectQuestions(form) {
+  return form.evaluate((element, contactPattern) => {
+    const contact = new RegExp(contactPattern, 'i');
+    const questions = [];
+    let next = 0;
+    for (const field of element.querySelectorAll('input, textarea, select')) {
+      const type = (field.getAttribute('type') || field.tagName).toLowerCase();
+      if (['hidden', 'file', 'password', 'submit', 'button', 'checkbox', 'radio', 'image', 'reset'].includes(type)) continue;
+      if (field.disabled || field.readOnly || field.offsetParent === null) continue;
+      if (field.value && field.tagName !== 'SELECT') continue;
+      if (field.tagName === 'SELECT' && field.selectedIndex > 0) continue;
+      if (contact.test(field.name || '') || contact.test(field.id || '')) continue;
+      const labels = [...(field.labels || [])].map((label) => label.textContent).join(' ');
+      const label = (labels || field.getAttribute('aria-label') || field.getAttribute('placeholder') || field.name || '').replace(/\s+/g, ' ').trim();
+      if (!label) continue;
+      const ref = String(next += 1);
+      field.setAttribute('data-proofloop-field', ref);
+      questions.push({
+        ref, label: label.slice(0, 300), type: field.tagName === 'SELECT' ? 'select' : type,
+        options: field.tagName === 'SELECT' ? [...field.options].slice(1).map((option) => option.textContent.trim()) : undefined,
+      });
+    }
+    return questions;
+  }, CONTACT_NAMES.source);
+}
+
+export function getQuestions(applicationId) {
+  return sessions.get(applicationId)?.questions || [];
+}
+
+/** Fills one question the person confirmed, only if it is still empty. */
+export async function fillAnswer(applicationId, ref, value) {
+  const session = sessions.get(applicationId);
+  if (!session || session.page.isClosed()) throw Object.assign(new Error('The Chrome tab for this application is closed. Select Assisted apply again.'), { status: 409 });
+  const field = session.page.locator(`[data-proofloop-field="${String(ref).replace(/[^0-9]/g, '')}"]`);
+  if (!await field.count()) throw Object.assign(new Error('That field is no longer on the page. The form may have changed.'), { status: 409 });
+  const tag = await field.evaluate((element) => element.tagName);
+  if (tag === 'SELECT') {
+    await field.selectOption({ label: value });
+  } else {
+    if (await field.inputValue()) throw Object.assign(new Error('That field already has a value, so it was left as it is.'), { status: 409 });
+    await field.fill(value);
+  }
+  await session.page.bringToFront().catch(() => {});
+  session.questions = (session.questions || []).filter((question) => question.ref !== String(ref));
+  return { filled: true };
 }
 
 export async function closeAssistedBrowser() {
