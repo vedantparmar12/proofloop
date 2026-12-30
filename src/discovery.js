@@ -1,5 +1,6 @@
 import { htmlToText } from './connectors.js';
 import { safeGet, searchConfig, searchWeb } from './research.js';
+import { BotCheckError, classifyChallenge } from './challenge.js';
 
 // Wide discovery: find which job platform a company uses from its own site,
 // read schema.org JobPosting data from any career page, and find company
@@ -165,7 +166,11 @@ export function createPoliteClient(options = {}) {
       if (response.status === 429) throw Object.assign(new Error('The site is rate limiting requests'), { code: 'rate_limited' });
       if (!response.ok) throw new Error(`The page returned ${response.status}`);
       if (!/html/i.test(response.headers.get('content-type') || '')) throw new Error('Not an HTML page');
-      return { url: finalUrl.href, html: (await response.text()).slice(0, MAX_HTML) };
+      const html = (await response.text()).slice(0, MAX_HTML);
+      // Some bot checks answer 200 with a challenge page instead of content.
+      const challenge = classifyChallenge({ html, status: response.status });
+      if (challenge && !/<script[^>]+application\/ld\+json/i.test(html)) throw new BotCheckError(finalUrl.href, challenge);
+      return { url: finalUrl.href, html };
     },
   };
 }
@@ -205,6 +210,7 @@ export async function discoverCompany(input, options = {}) {
       page = await client.html(next);
     } catch (error) {
       if (error.code === 'rate_limited') { notes.push(`${new URL(next).host} is rate limiting; stopped early.`); break; }
+      if (error.code === 'bot_check') { notes.push(error.message); break; }
       if (next === start || error.code === 'robots') notes.push(`${next}: ${error.message}`);
       continue;
     }

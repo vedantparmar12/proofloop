@@ -112,6 +112,11 @@ try {
       resolved_at TEXT
     );
     CREATE INDEX IF NOT EXISTS failures_open ON failures(resolved_at);
+    CREATE TABLE IF NOT EXISTS http_cache (
+      url TEXT PRIMARY KEY,
+      entry TEXT NOT NULL,
+      stored_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    );
     CREATE TABLE IF NOT EXISTS research_runs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       goal TEXT NOT NULL,
@@ -534,3 +539,17 @@ export function resolveFailures({ id = null, stage = null, target = null, jobId 
   if (values.length === 0) return 0;
   return db.prepare(`UPDATE failures SET resolved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE ${clauses.join(' AND ')}`).run(...values).changes;
 }
+
+/** Conditional-request cache (ETag / Last-Modified) that survives restarts. */
+export const httpCacheStore = {
+  get(url) {
+    const row = db.prepare('SELECT entry FROM http_cache WHERE url = ?').get(url);
+    try { return row ? JSON.parse(row.entry) : null; } catch { return null; }
+  },
+  set(url, entry) {
+    db.prepare(`INSERT INTO http_cache (url, entry) VALUES (?, ?)
+      ON CONFLICT(url) DO UPDATE SET entry = excluded.entry, stored_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`).run(url, JSON.stringify(entry));
+    // Keep the cache small: drop entries older than two weeks.
+    db.prepare("DELETE FROM http_cache WHERE stored_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-14 days')").run();
+  },
+};

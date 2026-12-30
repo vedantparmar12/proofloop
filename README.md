@@ -275,6 +275,7 @@ PROOFLOOP_URL=http://127.0.0.1:3000
 | `SEARXNG_URL` / `SEARCH_PROVIDER` / `OLLAMA_API_KEY` | Research | Web search backend; research is off until one is set. |
 | `SCAN_INTERVAL_MINUTES` | Discovery | Timed scans of connected boards; off by default, minimum 30. |
 | `ASSIST_HOST_DELAY_MS` | Assisted apply queue | Wait between two portals on the same host; default 15000. |
+| `ASSIST_CHALLENGE_WAIT_MS` | Assisted apply | How long to wait for you to solve a CAPTCHA in the Chrome tab before pausing; default 120000. |
 | `PROOFLOOP_VAULT_PASSPHRASE` | Saved logins | Optional: unlock the vault at start. Safer to unlock in the dashboard instead. |
 | `JOBSPY_PYTHON` | Discovery | Optional absolute path to a Python executable with JobSpy installed; defaults to the isolated environment under `DATA_DIRECTORY/jobspy-venv`. |
 
@@ -336,6 +337,8 @@ proofloop/
 │   ├── queue.js              Duplicate checks, batch prepare, assisted-apply queue
 │   ├── discovery.js          Polite career-site discovery, schema.org jobs, robots.txt
 │   ├── vault.js              Encrypted saved logins (scrypt + AES-256-GCM)
+│   ├── http.js               Per-host queues, backoff with jitter, Retry-After, caching
+│   ├── challenge.js          CAPTCHA and bot-check detection (detect and pause only)
 │   ├── documents.js          CV text extraction, PDF generation, and ATS checks
 │   ├── assistedApply.js      Visible Chrome sessions and conservative prefill
 │   └── cli.js                Local API command-line client

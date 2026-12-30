@@ -177,6 +177,18 @@ export function renderAssist(result) {
     case 'login-or-captcha':
       message = 'Paused. Handle login or CAPTCHA yourself, then select Assisted apply again.';
       break;
+    case 'login':
+      message = 'Paused at a sign-in page. Sign in yourself in Chrome, or save a login for this site, then select Assisted apply again.';
+      break;
+    case 'login-failed':
+      message = 'Your saved login did not work on this site. Sign in yourself in Chrome and check the saved password.';
+      break;
+    case 'two-factor':
+      message = 'The site asked for a sign-in code. Enter it in Chrome, then select Assisted apply again.';
+      break;
+    case 'captcha':
+      message = 'Paused at a CAPTCHA or bot check that was not solved in time. Solve it in the Chrome tab, then select Assisted apply again. It is listed in Tracker.';
+      break;
     case 'manual-form':
       message = 'Open the application form in Chrome, then select Assisted apply again. Unrecognized forms require manual completion.';
       break;
@@ -186,7 +198,7 @@ export function renderAssist(result) {
     default:
       message = `${result.filledFields} fields filled. ${result.cvAttached ? 'CV attached.' : 'No new attachment added; check the CV in Chrome.'} Review every field and submit yourself.`;
   }
-  return `<p>${escapeHtml(message)}</p>`;
+  return `<p${result.paused ? ` data-paused="${escapeHtml(result.paused)}"` : ''}>${escapeHtml(message)}</p>`;
 }
 
 export function renderCounts(state) {

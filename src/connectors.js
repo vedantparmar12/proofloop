@@ -1,4 +1,5 @@
 import { convert } from 'html-to-text';
+import { http } from './http.js';
 
 export const SOURCE_TYPES = ['greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters', 'workday', 'careers'];
 
@@ -35,7 +36,7 @@ export async function scanSource(source, options = {}) {
 
 // Public job-board APIs. Each call is bounded; a 429 is reported, never retried in a loop.
 async function getJson(url, label, slug, options, init = {}) {
-  const response = await (options.fetch || fetch)(url, { signal: AbortSignal.timeout(20000), ...init, headers: { accept: 'application/json', ...init.headers } });
+  const response = await (options.fetch || http.fetch)(url, { timeoutMs: 20000, ...init, headers: { accept: 'application/json', ...init.headers } });
   if (response.status === 429) throw new Error(`${label} is rate limiting requests for ${slug}. Try again later.`);
   if (!response.ok) throw new Error(`${label} returned ${response.status} for ${slug}`);
   return response.json();
@@ -117,7 +118,7 @@ export function normalizeSmartRecruitersJob(slug, posting, detail) {
 
 export async function scanGreenhouse(slug) {
   const url = `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(slug)}/jobs?content=true`;
-  const response = await fetch(url, { signal: AbortSignal.timeout(20000) });
+  const response = await http.fetch(url, { timeoutMs: 20000 });
   if (!response.ok) throw new Error(`Greenhouse returned ${response.status} for ${slug}`);
   const payload = await response.json();
   if (!Array.isArray(payload.jobs)) throw new Error(`Unexpected Greenhouse response for ${slug}`);
@@ -126,7 +127,7 @@ export async function scanGreenhouse(slug) {
 
 export async function scanLever(slug) {
   const url = `https://api.lever.co/v0/postings/${encodeURIComponent(slug)}?mode=json`;
-  const response = await fetch(url, { signal: AbortSignal.timeout(20000) });
+  const response = await http.fetch(url, { timeoutMs: 20000 });
   if (!response.ok) throw new Error(`Lever returned ${response.status} for ${slug}`);
   const payload = await response.json();
   if (!Array.isArray(payload)) throw new Error(`Unexpected Lever response for ${slug}`);

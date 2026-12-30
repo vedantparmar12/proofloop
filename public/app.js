@@ -36,6 +36,13 @@ document.body.addEventListener('htmx:afterRequest', (event) => {
   if (element.id === 'profile-form') delete element.dataset.dirty;
   if (element.matches('form.review-card')) toast('Edits saved');
   if (element.matches('form.outcome-form')) toast('Outcome saved locally');
+  // A pause that needs the person: also raise a desktop notice if allowed.
+  const paused = event.detail.target?.querySelector?.('[data-paused]');
+  if (paused) {
+    toast(paused.textContent, true);
+    if ('Notification' in window && Notification.permission === 'granted') new Notification('ProofLoop needs you', { body: paused.textContent });
+    else if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+  }
 });
 
 document.body.addEventListener('htmx:afterSwap', (event) => {

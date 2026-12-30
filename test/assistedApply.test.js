@@ -51,7 +51,8 @@ const server = createServer(async (request, response) => {
   visits += 1;
   response.setHeader('content-type', 'text/html');
   const blocker = request.url === '/login' ? '<input type="password">'
-    : request.url === '/captcha' ? '<div class="g-recaptcha">Human verification</div>' : '';
+    : request.url === '/captcha' ? '<div class="g-recaptcha">Human verification</div>'
+      : request.url === '/solved-captcha' ? '<div class="h-captcha" id="check">Human verification</div><script>setTimeout(() => document.querySelector("#check").remove(), 1200)</script>' : '';
   const cv = request.url === '/listing' ? '' : '<label for="attachment">Resume</label><input id="attachment" type="file" accept="application/pdf">';
   response.end(`<!doctype html><html><body>
     <form><input name="email" type="email" id="newsletter"></form>
@@ -124,7 +125,8 @@ for (const [index, route] of ['login', 'captcha', 'listing', 'ambiguous', 'hidde
     const result = await assistApplication({ ...application, id: index + 2, url: `${baseUrl}/${route}` }, profile, pdfPath, { headless: true });
     assert.deepEqual(result, {
       opened: true, filledFields: 0, cvAttached: false,
-      paused: ['login', 'captcha'].includes(route) ? 'login-or-captcha' : 'manual-form',
+      paused: { login: 'login', captcha: 'captcha' }[route] || 'manual-form',
+      ...(route === 'captcha' ? { challenge: 'recaptcha' } : {}),
     });
     assert.equal(uploads, beforeUploads);
     assert.equal(submissions, 0);
@@ -147,7 +149,7 @@ test('coalesces concurrent requests for the same application', async () => {
 
 test('without a saved login, a sign-in page pauses for the person', async () => {
   const result = await assistApplication({ ...application, id: 40, url: `${baseUrl}/secure` }, profile, pdfPath, { headless: true });
-  assert.equal(result.paused, 'login-or-captcha');
+  assert.equal(result.paused, 'login');
   assert.equal(signIns.length, 0);
 });
 
@@ -168,6 +170,27 @@ test('signs in with the saved login for that site, returns to the posting and fi
   assert.equal(result.cvAttached, true);
   await observed;
   assert.equal(submissions, 0, 'signing in never submits the application');
+});
+
+test('waits while the person solves a CAPTCHA, then carries on filling', async () => {
+  const seen = [];
+  const observed = once(observations, 'upload', { signal: AbortSignal.timeout(15000) });
+  const result = await assistApplication({ ...application, id: 43, url: `${baseUrl}/solved-captcha` }, profile, pdfPath, {
+    headless: true, waitForHumanMs: 10000, pollMs: 200, onChallenge: (challenge) => seen.push(challenge.kind),
+  });
+  assert.deepEqual(seen, ['hcaptcha']);
+  assert.equal(result.paused, null);
+  assert.equal(result.cvAttached, true);
+  await observed;
+  assert.equal(submissions, 0);
+});
+
+test('stops waiting after the time limit if the CAPTCHA is still there', async () => {
+  const started = Date.now();
+  const result = await assistApplication({ ...application, id: 44, url: `${baseUrl}/captcha` }, profile, pdfPath, { headless: true, waitForHumanMs: 800, pollMs: 200 });
+  assert.equal(result.paused, 'captcha');
+  assert.equal(result.challenge, 'recaptcha');
+  assert.ok(Date.now() - started >= 700);
 });
 
 test('rejects URLs with credentials or non-web schemes', async () => {

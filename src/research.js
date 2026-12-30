@@ -3,6 +3,7 @@ import net from 'node:net';
 import { convert } from 'html-to-text';
 import { z } from 'zod';
 import { generateJson } from './llm.js';
+import { http } from './http.js';
 
 // Research agent: the model plans searches, the app runs them and reads the
 // pages, then the model writes findings with numbered sources and a plan.
@@ -28,7 +29,7 @@ export function searchConfig(env = process.env) {
 
 export async function searchWeb(query, options = {}) {
   const config = options.searchConfig || searchConfig();
-  const fetchImpl = options.fetch || fetch;
+  const fetchImpl = options.fetch || http.fetch;
   if (config.provider === 'none') {
     throw Object.assign(new Error('Web search is off. Run a local SearXNG and set SEARXNG_URL, or set SEARCH_PROVIDER=ollama with OLLAMA_API_KEY.'), { status: 400 });
   }
@@ -38,14 +39,14 @@ export async function searchWeb(query, options = {}) {
       const url = new URL(`${config.searxngUrl}/search`);
       url.searchParams.set('q', query);
       url.searchParams.set('format', 'json');
-      response = await fetchImpl(url, { signal: AbortSignal.timeout(20000), headers: { accept: 'application/json' } });
+      response = await fetchImpl(url, { timeoutMs: 20000, headers: { accept: 'application/json' } });
     } else {
       if (!config.ollamaApiKey) throw Object.assign(new Error('SEARCH_PROVIDER=ollama needs OLLAMA_API_KEY.'), { status: 400 });
       response = await fetchImpl('https://ollama.com/api/web_search', {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${config.ollamaApiKey}` },
         body: JSON.stringify({ query, max_results: RESULTS_PER_QUERY }),
-        signal: AbortSignal.timeout(20000),
+        timeoutMs: 20000,
       });
     }
   } catch (error) {
@@ -89,11 +90,11 @@ export async function assertPublicUrl(url, options = {}) {
 
 /** GET with manual redirects, each hop checked against local and private addresses. */
 export async function safeGet(rawUrl, options = {}) {
-  const fetchImpl = options.fetch || fetch;
+  const fetchImpl = options.fetch || http.fetch;
   let url = new URL(rawUrl);
   for (let hop = 0; hop < 4; hop += 1) {
     await assertPublicUrl(url, options);
-    const response = await fetchImpl(url, { redirect: 'manual', signal: AbortSignal.timeout(options.timeoutMs ?? 15000), headers: { 'user-agent': options.userAgent || 'ProofLoop research (local)', accept: options.accept || 'text/html,text/plain' } });
+    const response = await fetchImpl(url, { redirect: 'manual', timeoutMs: options.timeoutMs ?? 15000, headers: { 'user-agent': options.userAgent || 'ProofLoop research (local)', accept: options.accept || 'text/html,text/plain' } });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const next = response.headers.get('location');
       if (!next) throw new Error('Redirect without a location');

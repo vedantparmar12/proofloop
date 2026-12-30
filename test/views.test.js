@@ -671,6 +671,10 @@ test('assisted apply pauses explain the required manual action without claiming 
     ['login-or-captcha', [/Paused\./, /Handle login or CAPTCHA yourself/, /select Assisted apply again/]],
     ['manual-form', [/Open the application form in Chrome/, /select Assisted apply again/, /Unrecognized forms require manual completion/]],
     ['different-site', [/tab moved to another site/, /Complete that portal manually/, /no information was filled/]],
+    ['captcha', [/CAPTCHA or bot check/, /Solve it in the Chrome tab/, /Tracker/]],
+    ['login', [/sign-in page/, /save a login/]],
+    ['login-failed', [/saved login did not work/]],
+    ['two-factor', [/sign-in code/]],
   ]) {
     const html = renderAssist({ paused, filledFields: 9, cvAttached: true });
     for (const message of messages) assert.match(html, message);

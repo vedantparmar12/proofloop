@@ -8,6 +8,7 @@ import { z } from 'zod';
 import {
   addSource,
   addSourceIfNew,
+  httpCacheStore,
   clearResumeProject,
   createApplication,
   getResumeProject,
@@ -38,6 +39,7 @@ import {
 } from './db.js';
 import { SOURCE_TYPES, normaliseSourceSlug, scanSource } from './connectors.js';
 import { discoverCompany, findBoardsBySearch } from './discovery.js';
+import { http } from './http.js';
 import { credentialFor, deleteCredential, lockVault, resetVault, saveCredential, unlockVault, vaultStatus } from './vault.js';
 import { jobspySearchSchema, searchJobspy } from './jobspy.js';
 import { rankJob } from './matcher.js';
@@ -55,6 +57,7 @@ import { renderView, renderJobs, renderSources, renderDraft, renderJob, renderCv
 const require = createRequire(import.meta.url);
 const port = Number(process.env.PORT || 3000);
 const app = express();
+http.setStore(httpCacheStore);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024, files: 1 } });
 const zipUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
 
@@ -100,7 +103,8 @@ let lastScheduledScan = null;
 const preparing = new Set();
 const PAUSE_REASONS = {
   'login-or-captcha': 'The portal asked for a sign-in, a code or a CAPTCHA. Finish it in Chrome, or fill the form yourself.',
-  'captcha': 'The portal showed a CAPTCHA. Solve it in Chrome, then continue, or fill the form yourself.',
+  login: 'The portal asked you to sign in and no saved login matches this site. Sign in in Chrome, or save a login for it.',
+  captcha: 'The portal showed a CAPTCHA or bot check and it was not solved in time. Solve it in the Chrome tab, then select Assisted apply again, or fill the form yourself.',
   'two-factor': 'The portal asked for a sign-in code. Enter it in Chrome, then continue.',
   'login-failed': 'Signing in with your saved login did not work. Check the saved password, or sign in yourself in Chrome.',
   'manual-form': 'ProofLoop did not recognise this form. Fill it yourself with the manual-fill kit.',
@@ -162,7 +166,7 @@ app.get('/views/:view', (request, response) => {
   sendView(response, request.params.view);
 });
 
-app.get('/api/health', (_request, response) => response.json({ ok: true, model: providerLabel(llmConfig()), search: searchConfig().provider, lastScheduledScan }));
+app.get('/api/health', (_request, response) => response.json({ ok: true, model: providerLabel(llmConfig()), search: searchConfig().provider, lastScheduledScan, http: http.stats }));
 app.get('/api/state', (_request, response) => response.json(dashboardState()));
 app.get('/api/activity', (request, response) => {
   const before = request.query.before === undefined ? null : z.coerce.number().int().positive().safe().parse(request.query.before);
@@ -741,19 +745,24 @@ async function prepareApplicationUntracked(job) {
 async function runAssist(application) {
   let result;
   try {
-    result = await assistApplication(application, getProfile(), path.join(dataDirectory, path.basename(application.pdf_path)), { credentialFor });
+    result = await assistApplication(application, getProfile(), path.join(dataDirectory, path.basename(application.pdf_path)), {
+      credentialFor,
+      // A CAPTCHA keeps the tab open and waits for you to solve it, then carries on.
+      waitForHumanMs: Number(process.env.ASSIST_CHALLENGE_WAIT_MS ?? 120000),
+      onChallenge: (challenge) => console.log(`Waiting for you: ${challenge.label} on ${application.company} (${application.title}). Solve it in the Chrome tab.`),
+    });
   } catch (error) {
     recordApplicationEvent(application.id, 'assist_failed', 'Browser assistance failed. No submission was recorded.');
     recordFailure({ stage: 'assist', target: `${application.company}: ${application.title}`, url: application.url, applicationId: application.id, reason: `Browser assistance failed: ${error.message}` });
     throw error;
   }
   if (result.paused) {
-    recordFailure({ stage: result.paused === 'login-failed' ? 'login' : 'assist', target: `${application.company}: ${application.title}`, url: application.url, applicationId: application.id, reason: PAUSE_REASONS[result.paused] || `Paused: ${result.paused}` });
+    recordFailure({ stage: result.paused === 'login-failed' ? 'login' : 'assist', target: `${application.company}: ${application.title}`, url: application.url, applicationId: application.id, reason: `${PAUSE_REASONS[result.paused] || `Paused: ${result.paused}`}${result.challenge && result.challenge !== 'code' ? ` (${result.challenge})` : ''}` });
   } else {
     resolveFailures({ stage: 'assist', applicationId: application.id });
   }
   recordApplicationEvent(application.id, result.paused ? 'assist_paused' : 'assist_opened', result.paused
-    ? `Paused: ${result.paused}. No submission was recorded.`
+    ? `Paused: ${result.paused}${result.challenge ? ` (${result.challenge})` : ''}. No submission was recorded.`
     : `${result.filledFields} fields filled; ${result.cvAttached ? 'CV attached' : 'no new attachment'}. Submission remains manual.`);
   return result;
 }

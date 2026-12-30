@@ -48,7 +48,7 @@ test('assist queue waits between portals on one host and stops at a CAPTCHA', as
   ];
   const result = await assistQueue(apps, async (application) => {
     opened.push(application.id);
-    return application.id === 3 ? { paused: 'login-or-captcha' } : { filledFields: 3, cvAttached: true };
+    return application.id === 3 ? { paused: 'captcha' } : { filledFields: 3, cvAttached: true };
   }, { hostDelayMs: 5000, sleep: async (ms) => { waits.push(ms); } });
   assert.deepEqual(opened, [1, 2, 3], 'nothing after the CAPTCHA is opened');
   assert.equal(waits.length, 1);

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { dataDirectory } from './db.js';
+import { CHALLENGE_SELECTORS as CAPTCHA_SELECTORS, classifyChallenge } from './challenge.js';
 
 let contextPromise;
 const sessions = new Map();
@@ -38,24 +39,26 @@ async function fillApplication(application, profile, pdfPath, options) {
     return { ...result, paused: 'different-site' };
   }
 
-  const challenge = await firstVisible(page, CHALLENGE_SELECTORS);
-  if (challenge) return { ...result, paused: 'login-or-captcha' };
+  const blocked = await waitOutChallenge(page, options);
+  if (blocked) return { ...result, ...blocked };
 
   // A sign-in page: use the saved login for this exact site, once per tab.
   if (await firstVisible(page, ['input[type="password"]'])) {
     const credential = options.credentialFor?.(page.url());
-    if (!credential) return { ...result, paused: 'login-or-captcha' };
+    if (!credential) return { ...result, paused: 'login' };
     if (session.loginTried) return { ...result, paused: 'login-failed' };
     session.loginTried = true;
     const outcome = await signIn(page, credential);
     if (outcome !== 'ok') return { ...result, paused: outcome };
     if (new URL(page.url()).origin !== session.origin) return { ...result, paused: 'different-site' };
-    if (await firstVisible(page, CHALLENGE_SELECTORS)) return { ...result, paused: 'login-or-captcha' };
+    const afterSignIn = await waitOutChallenge(page, options);
+    if (afterSignIn) return { ...result, ...afterSignIn };
     if (await firstVisible(page, ['input[type="password"]'])) return { ...result, paused: 'login-failed' };
     result.signedIn = true;
     // Sites often land on an account page after sign-in; go back to the posting.
     if (page.url() !== url.href) await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    if (await firstVisible(page, CHALLENGE_SELECTORS)) return { ...result, paused: 'login-or-captcha' };
+    const onPosting = await waitOutChallenge(page, options);
+    if (onPosting) return { ...result, ...onPosting };
   }
 
   // A resume input anchors contact fields to an application, not a newsletter or login form.
@@ -133,14 +136,45 @@ async function getBrowserContext(options) {
 }
 
 // CAPTCHAs, bot checks and one-time codes always wait for the person.
-const CHALLENGE_SELECTORS = [
-  'input[autocomplete="one-time-code"]',
-  'iframe[src*="recaptcha"]',
-  'iframe[src*="hcaptcha"]',
-  'iframe[src*="challenges.cloudflare.com"]',
-  '.g-recaptcha', '.h-captcha', '.cf-turnstile',
-  '#challenge-running', '#challenge-stage',
-];
+const CODE_SELECTORS = ['input[autocomplete="one-time-code"]', 'input[name*="otp" i]', 'input[name*="verification_code" i]'];
+
+async function detectChallenge(page) {
+  if (await firstVisible(page, CAPTCHA_SELECTORS)) {
+    const html = await page.content().catch(() => '');
+    return classifyChallenge({ html, title: await page.title().catch(() => '') }) || { kind: 'generic', label: 'CAPTCHA' };
+  }
+  const title = await page.title().catch(() => '');
+  const byTitle = classifyChallenge({ title });
+  if (byTitle) return byTitle;
+  if (await firstVisible(page, CODE_SELECTORS)) return { kind: 'code', label: 'sign-in code' };
+  return null;
+}
+
+/**
+ * If a CAPTCHA, bot check or sign-in code is showing, bring the tab forward
+ * and wait (up to waitForHumanMs) for the person to deal with it. Returns
+ * null once it is gone, or a pause result if it is still there.
+ */
+async function waitOutChallenge(page, options) {
+  let challenge = await detectChallenge(page);
+  if (!challenge) return null;
+  const waitMs = options.waitForHumanMs ?? 0;
+  if (waitMs > 0) {
+    await page.bringToFront().catch(() => {});
+    options.onChallenge?.(challenge);
+    const deadline = Date.now() + waitMs;
+    while (challenge && Date.now() < deadline) {
+      await page.waitForTimeout(options.pollMs ?? 2000);
+      if (page.isClosed()) return { paused: 'captcha', challenge: challenge.kind };
+      challenge = await detectChallenge(page);
+    }
+    if (!challenge) {
+      await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
+      return null;
+    }
+  }
+  return { paused: challenge.kind === 'code' ? 'two-factor' : 'captcha', challenge: challenge.kind };
+}
 
 async function firstVisible(page, selectors) {
   const found = page.locator(selectors.join(','));

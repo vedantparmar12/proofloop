@@ -58,7 +58,7 @@ test('a failing board scan is listed in the tracker and clears when dismissed', 
   assert.equal((await api('/api/sources', 'POST', { type: 'workday', slug: 'https://acme.wd5.myworkdayjobs.com/en-US/External' })).body.slug, 'acme|wd5|External');
   assert.equal((await api('/api/sources', 'POST', { type: 'careers', slug: 'http://insecure.example/jobs' })).status, 400);
   const scan = await api('/api/scan', 'POST');
-  assert.match(scan.body.results.find((item) => item.source === 'lever:downco').error, /503/);
+  assert.match(scan.body.results.find((item) => item.source === 'lever:downco').error, /busy \(503\).*paused requests/);
   const tracker = await api('/api/tracker');
   const failure = tracker.body.failures.find((item) => item.target === 'lever:downco');
   assert.equal(failure.stage, 'scan');

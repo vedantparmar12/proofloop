@@ -59,6 +59,10 @@ export async function prepareBatch(jobs, prepareOne) {
 
 const PAUSE_HELP = {
   'login-or-captcha': 'needs you to sign in or complete a CAPTCHA in the Chrome tab',
+  login: 'needs you to sign in in the Chrome tab (no saved login matches)',
+  captcha: 'needs you to complete a CAPTCHA in the Chrome tab',
+  'two-factor': 'needs a sign-in code in the Chrome tab',
+  'login-failed': 'could not sign in with your saved login; check it or sign in yourself',
   'manual-form': 'has a form ProofLoop does not recognise, so fill it yourself',
   'different-site': 'moved to a different site, so continue there yourself',
 };

@@ -87,6 +87,30 @@ research.js: model plans searches ──► SearXNG / Ollama web search ──�
 | Site has no job platform or listings ProofLoop can read | Listed in the tracker so you can find its careers page yourself |
 | Same company found twice | Sources are added only once |
 
+## Rate limits and CAPTCHAs (phase 5)
+
+**Rate limits.** Every outside request (board APIs, career pages, search, research pages) goes through `src/http.js`:
+
+- a [p-queue](https://github.com/sindresorhus/p-queue) per host: at most 2 requests at once and at least 1 s between starts, so ProofLoop never bursts at one site;
+- retries for 429, 502, 503, 504 and network errors, at most 3, with exponential backoff and full jitter (a random wait up to 0.5 s, 1 s, 2 s, … capped at 30 s), which spreads retries out instead of hammering in step;
+- `Retry-After` (seconds or a date) is obeyed and holds every request to that host; a wait longer than 2 minutes is reported instead of waited out;
+- `RateLimit-Remaining`/`X-RateLimit-Remaining` at 0 pauses the host until the reset time;
+- after 3 rate-limit or busy answers in a row, the host cools down for 5 minutes and requests to it fail fast with a clear message (shown in Tracker);
+- conditional requests: ETag and Last-Modified are stored in SQLite, so an unchanged board answers 304 and costs almost nothing;
+- identical GETs in flight are joined and repeats within 5 minutes come from memory;
+- each attempt gets its own timeout, so waiting in a queue never counts against it.
+
+Official JSON APIs (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Workday) are always preferred to reading pages, and discovery still obeys robots.txt and Crawl-delay.
+
+**CAPTCHAs.** `src/challenge.js` recognises Google reCAPTCHA, hCaptcha, Cloudflare Turnstile and its challenge page, DataDome, HUMAN (PerimeterX), Arkose Labs, GeeTest, AWS WAF and generic "verify you are human" pages, by page markers, headers and titles. Then:
+
+- in assisted apply, the visible Chrome tab is brought forward, a notice appears (dashboard toast, desktop notification if allowed, server log), and ProofLoop waits up to `ASSIST_CHALLENGE_WAIT_MS` (2 minutes) for you to solve it. When it's gone, filling carries on by itself. If not, the application pauses with a Tracker entry naming the check;
+- in scans, discovery and research, a bot check is reported once and that site is skipped, never retried.
+
+The honest ways to see fewer checks are built in: fewer and slower requests, APIs and feeds instead of pages, conditional requests, and your own real, signed-in browser profile reused across applications (`.data/chromium-profile`), which sites trust more than a fresh session.
+
+Bypass tools exist (paid solving services, solver libraries, stealth and fingerprint-spoofing browser plugins). ProofLoop does not use them: they break the sites' terms, can get your accounts banned or flagged, and their whole purpose is to evade the checks sites use to tell people from bots.
+
 ## Deliberately not built
 
 - **CAPTCHA solving or bot-detection evasion.** These checks exist to stop automated use, and getting around them breaks the sites' terms. ProofLoop detects them and pauses for the person instead.
