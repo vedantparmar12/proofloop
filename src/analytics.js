@@ -20,10 +20,12 @@ export function matchBand(score) {
  * match_score and the outcome events recorded for each.
  */
 export function responseAnalytics(rows) {
+  // Imported rows keep the board you named in the file and were never scored.
+  const imported = (row) => String(row.resume_version || '').startsWith('imported:');
   const dimensions = {
-    source: (row) => row.source || 'unknown',
+    source: (row) => (imported(row) ? row.resume_version.slice(9) : row.source) || 'unknown',
     resume: (row) => resumeLabel(row),
-    match: (row) => matchBand(row.match_score),
+    match: (row) => (imported(row) ? 'Not scored' : matchBand(row.match_score)),
   };
   const result = { total: summarise(rows), minSample: MIN_SAMPLE };
   for (const [name, keyOf] of Object.entries(dimensions)) {
@@ -41,6 +43,7 @@ export function responseAnalytics(rows) {
 }
 
 export function resumeLabel(row) {
+  if (String(row.resume_version || '').startsWith('imported:')) return 'Imported';
   const format = row.cv_format === 'latex' ? 'LaTeX' : 'Markdown';
   return row.resume_version ? `${format} ${row.resume_version.split(':').pop()}` : `${format} (earlier)`;
 }

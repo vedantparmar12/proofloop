@@ -9,7 +9,7 @@ const draftSchema = z.object({
   coverLetter: z.string().min(100).max(12000),
 });
 
-export async function createDraft(profile, job) {
+export async function createDraft(profile, job, options = {}) {
   const prompt = `You are preparing truthful, natural, ATS-friendly job application materials.
 
 Rules:
@@ -50,7 +50,8 @@ Location: ${job.location}
 JOB DESCRIPTION:
 <job-description>
 ${job.description.slice(0, 40000)}
-</job-description>`;
+</job-description>
+${options.styleGuide || ''}`;
 
-  return generateJson(prompt, draftSchema);
+  return (options.generateJson || generateJson)(prompt, draftSchema);
 }

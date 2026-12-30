@@ -93,6 +93,9 @@ try {
   for (const [name, sql] of [
     ['resume_version', "ALTER TABLE applications ADD COLUMN resume_version TEXT NOT NULL DEFAULT ''"],
     ['quality_check', "ALTER TABLE applications ADD COLUMN quality_check TEXT NOT NULL DEFAULT ''"],
+    ['interview_prep', "ALTER TABLE applications ADD COLUMN interview_prep TEXT NOT NULL DEFAULT ''"],
+    ['follow_up', "ALTER TABLE applications ADD COLUMN follow_up TEXT NOT NULL DEFAULT ''"],
+    ['fact_check', "ALTER TABLE applications ADD COLUMN fact_check TEXT NOT NULL DEFAULT ''"],
   ]) if (!applicationColumns.some((column) => column.name === name)) db.exec(sql);
   const jobColumns = db.prepare('PRAGMA table_info(jobs)').all();
   if (!jobColumns.some((column) => column.name === 'heuristic_score')) db.exec('ALTER TABLE jobs ADD COLUMN heuristic_score INTEGER');
@@ -565,9 +568,14 @@ export const httpCacheStore = {
   },
 };
 
-export function setApplicationExtras(id, { resumeVersion, qualityCheck } = {}) {
-  if (resumeVersion !== undefined) db.prepare('UPDATE applications SET resume_version = ? WHERE id = ?').run(resumeVersion, id);
-  if (qualityCheck !== undefined) db.prepare('UPDATE applications SET quality_check = ? WHERE id = ?').run(JSON.stringify(qualityCheck), id);
+const EXTRA_COLUMNS = { qualityCheck: 'quality_check', interviewPrep: 'interview_prep', followUp: 'follow_up', factCheck: 'fact_check' };
+
+/** Saves the resume version and the JSON results kept beside an application. */
+export function setApplicationExtras(id, extras = {}) {
+  if (extras.resumeVersion !== undefined) db.prepare('UPDATE applications SET resume_version = ? WHERE id = ?').run(extras.resumeVersion, id);
+  for (const [key, column] of Object.entries(EXTRA_COLUMNS)) {
+    if (extras[key] !== undefined) db.prepare(`UPDATE applications SET ${column} = ? WHERE id = ?`).run(extras[key] === null ? '' : JSON.stringify(extras[key]), id);
+  }
 }
 
 /** Submitted applications with what the analytics group by, plus their outcome events. */

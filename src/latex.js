@@ -98,7 +98,8 @@ ${String(job.description || '').slice(0, 30000)}
 
 <resume-latex>
 ${source.slice(0, 60000)}
-</resume-latex>`;
+</resume-latex>
+${options.withLetters ? options.styleGuide || '' : ''}`;
   const reply = await ask(prompt, options.withLetters ? tailorWithLettersSchema : tailorSchema, options);
   const result = applyLatexEdits(source, reply.edits);
   return {

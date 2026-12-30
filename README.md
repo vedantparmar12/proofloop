@@ -190,6 +190,14 @@ Run a local [SearXNG](https://docs.searxng.org) with its JSON format enabled and
 - **Screening answers** (Profile): save answers once; after assisted apply, ProofLoop suggests matching answers and fills each only when you press Fill and confirm.
 - **What gets replies** (Applications): reply and interview rates by source, resume version and match score.
 
+### Interview prep, follow-ups, fact check, your style and imports
+
+- **Interview prep** (Applications, once approved): likely questions with answer outlines from your own resume, questions to ask them, and topics to brush up on. Uses any research you ran on that job.
+- **Follow-up drafts** (Applications): after 10 quiet days, draft a short polite note to copy. ProofLoop never sends it; you send it yourself if you want to.
+- **Model fact check** (Review): the model lists each claim in the tailored resume and letters and quotes the part of your base resume that supports it. A claim counts as supported only if the quote is really there.
+- **Learning from your edits**: when you change a draft, the last few rewritten paragraphs are kept locally and shown to the model as examples of your style. Clear them in Profile with "Forget my edits".
+- **Import past applications** (Profile): a CSV from your spreadsheet. Company and Title are needed; Date applied, Status, Link and Source are used when present. Imported rows count in reply rates and stay out of the job list. Dates like 31/12/2026 are read day first.
+
 See [docs/PLAN.md](docs/PLAN.md) for the design, edge cases, and what is deliberately not automated.
 
 ## Dashboard guide

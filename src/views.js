@@ -105,6 +105,7 @@ export function renderJobs(state, query = {}) {
   const filter = ['new', 'all', 'skipped'].includes(query.filter) ? query.filter : 'new';
   const matchOnly = query.matchOnly === 'on';
   const jobs = state.jobs.filter((job) => {
+    if (job.source === 'import') return false;
     if (filter !== 'all' && job.status !== filter) return false;
     if (matchOnly && job.match_score < state.profile.min_match) return false;
     return `${job.title} ${job.company}`.toLowerCase().includes(q);
@@ -155,6 +156,7 @@ export function renderDraft(application) {
       </div>
       ${application.cv_format === 'latex' ? renderLatexReport(application.latex_report) : ''}
       ${renderQualityCheck(application.quality_check)}
+      <div class="fact-check"><div id="facts-${id}">${renderFactCheck(parseStored(application.fact_check))}</div><button type="button" class="button ghost small" hx-post="${endpoint}/fact-check" hx-target="#facts-${id}" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this">Check facts with model</button><span class="hint">Checks the saved version. Save edits first.</span></div>
       ${renderAtsCheck(application.ats_check)}
       <div class="review-actions"><a class="text-link" href="${endpoint}/pdf">Download ATS PDF</a>${application.cv_format === 'latex' ? ` <a class="text-link" href="${endpoint}/latex">Download LaTeX ZIP</a>` : ''}<div><button type="submit" class="button ghost" data-action="save-draft" data-id="${id}">Save edits</button><button type="button" class="button primary" data-action="approve" data-id="${id}" hx-post="${endpoint}/approve" hx-include="closest form" hx-target="#dashboard" hx-swap="innerHTML" hx-validate="true" hx-confirm="Approve this reviewed application?">Approve application</button></div></div>
     </form>`;
@@ -201,7 +203,7 @@ export function renderAssist(result) {
 }
 
 export function renderCounts(state) {
-  return `<span class="count" id="jobs-count" hx-swap-oob="outerHTML">${state.jobs.filter((job) => job.status === 'new').length}</span>
+  return `<span class="count" id="jobs-count" hx-swap-oob="outerHTML">${state.jobs.filter((job) => job.status === 'new' && job.source !== 'import').length}</span>
     <span class="count" id="review-count" hx-swap-oob="outerHTML">${state.applications.filter((item) => item.status === 'draft').length}</span>
     <span class="count" id="applications-count" hx-swap-oob="outerHTML">${state.applications.length}</span>
     <span class="count" id="tracker-count" hx-swap-oob="outerHTML">${(state.failures || []).length}</span>`;
@@ -234,13 +236,15 @@ function renderApplication(application) {
         <h3>${escapeHtml(application.title)}</h3><p>${escapeHtml(application.company)} · ${escapeHtml(application.location)}</p>${application.submitted_at ? `<p class="submitted-date">Confirmed <time datetime="${escapeHtml(application.submitted_at)}">${escapeHtml(application.submitted_at)}</time> (UTC)</p>` : ''}
       </div>
       <div class="application-actions">
-        <a class="text-link" href="${endpoint}/pdf">CV PDF</a>
-        ${application.cv_format === 'latex' ? `<a class="text-link" href="${endpoint}/latex">LaTeX ZIP</a>` : ''}
+        ${application.pdf_path ? `<a class="text-link" href="${endpoint}/pdf">CV PDF</a>` : '<span class="hint">Imported</span>'}
+        ${application.cv_format === 'latex' && application.latex_zip_path ? `<a class="text-link" href="${endpoint}/latex">LaTeX ZIP</a>` : ''}
         <a class="button ghost small" href="${safeUrl(application.url)}" target="_blank" rel="noopener noreferrer">Open job</a>
+        ${application.status !== 'draft' ? `<button type="button" class="button ghost small" hx-post="${endpoint}/interview-prep" hx-target="#prep-${id}" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this">${application.interview_prep ? 'Redo interview prep' : 'Interview prep'}</button>` : ''}
         ${application.status === 'approved' ? `<button type="button" class="button secondary small" data-action="assist" data-id="${id}" hx-post="${endpoint}/assist" hx-target="#assist-result" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this, .nav-item" hx-confirm="Open or reuse this application’s Chrome tab and fill its current form? This shares your contact details, approved cover letter and CV with the portal; attachments may upload immediately. Continue only where automated prefill is permitted.">Assisted apply</button><button type="button" class="button primary small" data-action="submitted" data-id="${id}" hx-post="${endpoint}/submit" hx-target="#dashboard" hx-swap="innerHTML" hx-confirm="Did you complete and verify the final submission in the job portal?">Confirm submitted</button>` : ''}
         ${application.status === 'draft' ? '<button type="button" class="button secondary small" data-action="open-review" hx-get="/views/review" hx-target="#dashboard" hx-swap="innerHTML">Review</button>' : ''}
       </div>
       ${application.status === 'submitted' ? renderOutcome(application) : ''}
+      <div id="prep-${id}">${renderInterviewPrep(parseStored(application.interview_prep))}</div>
     </article>`;
 }
 
@@ -254,8 +258,9 @@ function renderOutcome(application) {
       ${stage
         ? `<span class="outcome-badge ${escapeHtml(stage)}">${escapeHtml(OUTCOME_LABELS[stage])}</span><span class="outcome-date">Recorded <time datetime="${escapeHtml(application.outcome_at)}">${escapeHtml(application.outcome_at)}</time> (UTC)</span>${application.outcome_detail ? `<p class="outcome-detail">${escapeHtml(application.outcome_detail)}</p>` : ''}`
         : '<span class="status">Awaiting outcome</span>'}
-      ${quiet ? `<span class="follow-up-due">No outcome recorded ${escapeHtml(days)} days after submission. Follow up with the employer yourself.</span>` : ''}
+      ${quiet ? `<span class="follow-up-due">No outcome recorded ${escapeHtml(days)} days after submission. Follow up with the employer yourself.</span><button type="button" class="button ghost small" hx-post="/api/applications/${urlId(application.id)}/follow-up" hx-target="#follow-up-${escapeHtml(application.id)}" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this">Draft follow-up</button>` : ''}
     </div>
+    <div id="follow-up-${escapeHtml(application.id)}">${quiet ? renderFollowUp(parseStored(application.follow_up)) : ''}</div>
     <details class="outcome-editor">
       <summary>${stage ? 'Update outcome' : 'Record outcome'}</summary>
       <form class="outcome-form" hx-post="${endpoint}" hx-target="#dashboard" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="this button, .nav-item">
@@ -329,6 +334,13 @@ function renderProfile(state) {
         </form>
         <div class="panel" id="setup-panel"><div class="panel-heading"><div><h2>Setup check</h2><p>Checks the model, LaTeX compiler, browser and search ProofLoop uses, and shows the command to fix anything missing.</p></div></div><div id="setup-result"><button type="button" class="button secondary" hx-post="/api/setup" hx-target="#setup-result" hx-swap="innerHTML" hx-disabled-elt="this">Run setup check</button></div></div>
         <div class="panel" id="answers-panel"><div class="panel-heading"><div><h2>Screening answers</h2><p>Write answers to common questions once. When a form asks something similar, ProofLoop suggests your answer and fills it only after you confirm that one answer.</p></div></div>${renderAnswers(state.answers || [])}</div>
+        <form id="import-form" class="panel" enctype="multipart/form-data" hx-post="/api/import" hx-encoding="multipart/form-data" hx-target="#import-result" hx-swap="innerHTML" hx-disabled-elt="#import-form button">
+          <div class="panel-heading"><div><h2>Import past applications</h2><p>A CSV from your spreadsheet, so reply rates include what you sent before. The first row names the columns: Company and Title are needed; Date applied, Status, Link and Source are used when present. Dates like 31/12/2026 are read day first.</p></div></div>
+          <label class="file-button">Choose CSV<input name="file" type="file" accept=".csv,text/csv" required></label>
+          <button class="button secondary" type="submit">Import</button>
+          <div id="import-result" role="status"></div>
+        </form>
+        <div class="panel" id="edits-panel"><div class="panel-heading"><div><h2>Learning from your edits</h2><p>When you change a draft, ProofLoop keeps the last few paragraphs you rewrote and shows them to the model as examples of your style. They stay on this computer.</p></div></div><div id="edits-result"><p>${escapeHtml(state.editExamples || 0)} saved example(s).</p>${state.editExamples ? '<button type="button" class="button ghost small" hx-post="/api/edits/forget" hx-target="#edits-result" hx-swap="innerHTML" hx-confirm="Forget your saved edits?">Forget my edits</button>' : ''}</div></div>
         <div class="panel" id="vault-panel"><div class="panel-heading"><div><h2>Saved logins</h2><p>Job-site logins for assisted apply, encrypted on this computer with your passphrase. ProofLoop types a login only into that exact site over https, tries once per tab, and still stops for CAPTCHAs and sign-in codes.</p></div></div>${renderVault(state.vault || { initialized: false, unlocked: false, sites: [] })}</div>
         <form id="discover-form" class="panel" hx-post="/api/discover" hx-target="#discover-result" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="#discover-form button, .nav-item">
           <div class="panel-heading"><div><h2>Discover career sites</h2><p>ProofLoop reads each company's own site, finds its job platform (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Workday) or job listings, and adds them as sources. It follows robots.txt and pauses between requests.</p></div></div>
@@ -461,7 +473,7 @@ function jobStage(job, applications) {
 
 function renderTracker(state) {
   const failures = state.failures || [];
-  const jobs = state.jobs || [];
+  const jobs = (state.jobs || []).filter((job) => job.source !== 'import');
   const bySource = {};
   for (const job of jobs) bySource[job.source] = (bySource[job.source] || 0) + 1;
   const shown = jobs.slice(0, 300);
@@ -592,4 +604,43 @@ export function renderSetup(report) {
   return `<p><strong>${report.ready ? 'Everything needed is ready.' : 'Some things are missing.'}</strong></p>
     <ul class="ats-checks">${report.checks.map((check) => `<li class="ats-${tone[check.status]}"><strong>${escapeHtml(check.label)} · ${label[check.status]}</strong><span>${escapeHtml(check.detail)}${check.fix ? `<br><code>${escapeHtml(check.fix)}</code>` : ''}</span></li>`).join('')}</ul>
     <button type="button" class="button ghost small" hx-post="/api/setup" hx-target="#setup-result" hx-swap="innerHTML" hx-disabled-elt="this">Check again</button>`;
+}
+
+function parseStored(stored) {
+  try { return stored ? JSON.parse(stored) : null; } catch { return null; }
+}
+
+export function renderInterviewPrep(prep) {
+  if (!prep?.questions?.length) return '';
+  return `<details class="application-extra interview-prep"><summary>Interview prep (${escapeHtml(prep.questions.length)} questions)</summary>
+    <p class="hint">Built from your resume and the job. Check every answer is true for you before you use it.</p>
+    <ol>${prep.questions.map((item) => `<li><strong>${escapeHtml(item.question)}</strong>${item.why ? `<br><span class="hint">${escapeHtml(item.why)}</span>` : ''}<p>${escapeHtml(item.outline)}</p></li>`).join('')}</ol>
+    ${prep.askThem?.length ? `<h4>Questions you can ask them</h4><ul>${prep.askThem.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>` : ''}
+    ${prep.review?.length ? `<h4>Worth brushing up on</h4><ul>${prep.review.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>` : ''}
+  </details>`;
+}
+
+export function renderFollowUp(note) {
+  if (!note?.body) return '';
+  const key = `follow-${Math.random().toString(36).slice(2, 10)}`;
+  return `<div class="follow-up-draft"><p><strong>Follow-up draft.</strong> ProofLoop never sends it. Copy it and send it yourself if you want to.</p>
+    <div class="kit-row"><label>Subject<input id="${key}-subject" readonly value="${escapeHtml(note.subject)}"></label><button type="button" class="button ghost small" data-copy="#${key}-subject">Copy</button></div>
+    <div class="kit-row"><label>Message<textarea id="${key}-body" readonly rows="6">${escapeHtml(note.body)}</textarea></label><button type="button" class="button ghost small" data-copy="#${key}-body">Copy</button></div></div>`;
+}
+
+const FACT_LABELS = { pass: 'All supported', warn: 'Check these', fail: 'Several unsupported' };
+
+export function renderFactCheck(result) {
+  if (!result?.claims) return '';
+  const unsupported = result.claims.filter((item) => !item.supported);
+  return `<div class="ats-panel ats-${escapeHtml(result.status)}"><div class="ats-heading"><strong>Model fact check · ${escapeHtml(result.claims.length)} claims</strong><span class="ats-status ats-${escapeHtml(result.status)}">${FACT_LABELS[result.status] || ''}</span></div>
+    <p>A claim counts as supported only when its quote is really in your base resume. The model can still miss things, so you decide what is true.</p>
+    ${unsupported.length ? `<ul class="ats-checks">${unsupported.map((item) => `<li class="ats-warn"><strong>${escapeHtml(item.claim)}</strong><span>${escapeHtml(item.note || 'Not found in your base resume.')}</span></li>`).join('')}</ul>` : '<p>Every claim it found has a matching quote in your base resume.</p>'}
+  </div>`;
+}
+
+export function renderImportResult(result) {
+  const skipped = result.skipped || [];
+  return `<p><strong>Imported ${escapeHtml(result.imported)} application(s).</strong>${result.duplicates ? ` ${escapeHtml(result.duplicates)} were already imported.` : ''}</p>
+    ${skipped.length ? `<ul class="hint">${skipped.slice(0, 20).map((item) => `<li>Line ${escapeHtml(item.line)}: ${escapeHtml(item.reason)}</li>`).join('')}</ul>${skipped.length > 20 ? `<p class="hint">and ${escapeHtml(skipped.length - 20)} more.</p>` : ''}` : ''}`;
 }

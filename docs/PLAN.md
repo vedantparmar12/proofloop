@@ -163,6 +163,14 @@ Checked and fine: binding to 127.0.0.1 with Host and Origin checks; ZIP import (
 - Ollama gets the zod schema as a JSON Schema (structured outputs), which cuts invalid replies and retries; older Ollama falls back to plain JSON.
 - Removed unused code: the old combined login/CAPTCHA pause, the unused `retryable` flag, an unused HTTP `clear()`, an unused extensions list and the `includeCv` option. Pause messages live in one place.
 
+## Phase 7: interview prep, follow-ups, fact check, style, import
+
+- `src/assistant.js`: three on-demand model calls, each schema-checked. Interview prep and follow-ups use only the resume and job (and research for that job). The fact check keeps a claim as supported only when its quoted evidence is found in the normalised base resume, so a model that says yes without real evidence is caught.
+- Follow-ups are drafts to copy. ProofLoop has no way to send them, and offers them only for submitted applications with no outcome after 10 days.
+- `src/edits.js`: on save, changed paragraphs are paired with their closest original (word overlap of at least 0.3) and the 8 most recent pairs are kept in SQLite. Drafts include them as style examples, marked as style only and not facts.
+- `src/importer.js`: an RFC 4180 CSV reader, header aliases (Employer, Role, Position, Status, Board and more), day-first dates, a 2 MB and 2000-row limit, non-http links dropped, future dates refused. Imports run in one transaction, are keyed by a hash of each row so a second import adds nothing, and record no draft or submit events that did not happen. Without a date the submission date stays empty.
+- Edge cases: an edit that rebuilds badly is not learned (learning runs after the save succeeds); a fact check result is cleared when the draft changes; imported rows have no CV link and no match score, and analytics show them as "Imported" and "Not scored".
+
 ## Deliberately not built
 
 - **CAPTCHA solving or bot-detection evasion.** These checks exist to stop automated use, and getting around them breaks the sites' terms. ProofLoop detects them and pauses for the person instead.
