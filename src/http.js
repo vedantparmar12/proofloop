@@ -58,7 +58,8 @@ export function createHttpClient(options = {}) {
   const maxRetryAfterMs = options.maxRetryAfterMs ?? 120000;
   const breakerThreshold = options.breakerThreshold ?? 3;
   const cooldownMs = options.cooldownMs ?? 5 * 60000;
-  const cacheTtlMs = options.cacheTtlMs ?? 5 * 60000;
+  // Short, so a second Scan soon after still sees new jobs; ETags keep refreshes cheap.
+  const cacheTtlMs = options.cacheTtlMs ?? 60000;
   let store = options.store || memoryStore(options.maxCacheEntries ?? 500);
   const queues = new Map();
   const pausedUntil = new Map();

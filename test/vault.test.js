@@ -58,3 +58,15 @@ test('deletes logins and can forget everything', () => {
   vault.resetVault();
   assert.deepEqual(vault.vaultStatus(), { initialized: false, unlocked: false, sites: [] });
 });
+
+test('the vault locks after real idle time, and using it counts as activity', async () => {
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  vault.unlockVault(passphrase, { idleMinutes: 0.005 }); // 300 ms
+  vault.saveCredential('idle.example.com', 'user', 'pw-123456789');
+  await wait(200);
+  assert.ok(vault.credentialFor('https://idle.example.com/'), 'still unlocked, and this use resets the timer');
+  await wait(200);
+  assert.equal(vault.vaultStatus().unlocked, true, 'would have locked by now without the reset');
+  await wait(400);
+  assert.equal(vault.vaultStatus().unlocked, false);
+});

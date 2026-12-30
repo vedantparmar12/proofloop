@@ -191,6 +191,8 @@ export async function compileLatex(files, mainFile, options = {}) {
   const run = options.run || execa;
   const preferred = options.engine || detectEngine();
   const engines = preferred === 'auto' ? ['tectonic', 'latexmk', 'pdflatex'] : [preferred];
+  // Tectonic downloads packages on its first run, which can take a while.
+  const timeoutMs = options.timeoutMs ?? Number(process.env.LATEX_TIMEOUT_MS || 180000);
   const directory = await mkdtemp(path.join(tmpdir(), 'proofloop-latex-'));
   try {
     for (const [name, content] of files) {
@@ -200,21 +202,24 @@ export async function compileLatex(files, mainFile, options = {}) {
     }
     let missing = 0;
     for (const engine of engines) {
-      const [command, args] = engineCommand(engine, path.basename(mainFile));
+      // Run from the project root like Overleaf does, so \input paths resolve the same way.
+      const [command, args] = engineCommand(engine, mainFile.split('/').join(path.sep));
       const passes = engine === 'pdflatex' || engine === 'xelatex' || engine === 'lualatex' ? 2 : 1;
       let failure = null;
       for (let pass = 0; pass < passes && !failure; pass += 1) {
         try {
-          await run(command, args, { cwd: path.join(directory, path.dirname(mainFile)), timeout: options.timeoutMs ?? 120000, windowsHide: true, reject: true });
+          await run(command, args, { cwd: directory, timeout: timeoutMs, windowsHide: true, reject: true });
         } catch (error) {
           failure = error;
         }
       }
       if (failure?.code === 'ENOENT') { missing += 1; continue; }
-      const pdfPath = path.join(directory, mainFile.replace(/\.tex$/i, '.pdf'));
-      const logPath = path.join(directory, mainFile.replace(/\.tex$/i, '.log'));
+      // Engines write output to the working folder under the main file's base name.
+      const stem = path.basename(mainFile).replace(/\.tex$/i, '');
+      const pdfPath = path.join(directory, `${stem}.pdf`);
+      const logPath = path.join(directory, `${stem}.log`);
       const log = await readFile(logPath, 'utf8').catch(() => String(failure?.stdout || failure?.stderr || ''));
-      if (failure?.timedOut) return { ok: false, engine, errors: ['The LaTeX compile took longer than 2 minutes and was stopped.'], log: tail(log) };
+      if (failure?.timedOut) return { ok: false, engine, errors: [`The LaTeX compile took longer than ${Math.round(timeoutMs / 1000)} seconds and was stopped. Raise LATEX_TIMEOUT_MS if your first Tectonic run is still downloading packages.`], log: tail(log) };
       const pdf = await readFile(pdfPath).catch(() => null);
       if (!failure && pdf && pdf.subarray(0, 4).toString() === '%PDF') return { ok: true, engine, pdf, log: tail(log) };
       return { ok: false, engine, errors: latexErrors(log || String(failure?.stderr || '')), log: tail(log) };

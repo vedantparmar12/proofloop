@@ -111,6 +111,26 @@ The honest ways to see fewer checks are built in: fewer and slower requests, API
 
 Bypass tools exist (paid solving services, solver libraries, stealth and fingerprint-spoofing browser plugins). ProofLoop does not use them: they break the sites' terms, can get your accounts banned or flagged, and their whole purpose is to evade the checks sites use to tell people from bots.
 
+## Edge-case review (Dec 30)
+
+Fixed after a full review of this branch:
+
+| Problem | Fix |
+| --- | --- |
+| A web page could read the local app through DNS rebinding (only Origin was checked) | Requests must use the host 127.0.0.1, localhost or [::1] |
+| A saved login could be typed into a create-account form (Workday-style flows) | Forms with two password boxes, `new-password`, or sign-up wording pause for you instead |
+| Ollama silently drops the start of a long prompt, losing the instructions | The context window is sized to each prompt (`OLLAMA_MAX_CTX` caps it) |
+| A main `.tex` file in a subfolder compiled from the wrong folder | Compiles from the project root, like Overleaf |
+| A first Tectonic run can exceed 2 minutes while it downloads packages | `LATEX_TIMEOUT_MS`, default 3 minutes, with a clear message |
+| Two listings of one role prepared at the same moment gave two drafts | The in-progress guard is keyed by role, not by listing |
+| The vault locked 30 minutes after unlocking, even mid-use | It locks after 30 idle minutes; each use resets the timer |
+| A failed sign-in stayed in Tracker after a later clean run | A clean run settles every open entry for that application |
+| One odd link during discovery could lose the other boards found | Bad links are skipped one by one |
+| A second Scan within 5 minutes could show cached results | The in-memory cache lasts 1 minute; ETags keep refreshes cheap |
+| A Chrome profile left locked after a crash gave a raw error | Clear messages for a locked profile or missing Chrome; `PROOFLOOP_BROWSER_CHANNEL` allows Chromium |
+
+Known and accepted for now: two-step sign-ins (email page, then password page) are not automated; the vault passphrase cannot be changed or recovered (reset deletes saved logins); number warnings can flag LaTeX lengths such as `2pt`.
+
 ## Deliberately not built
 
 - **CAPTCHA solving or bot-detection evasion.** These checks exist to stop automated use, and getting around them breaks the sites' terms. ProofLoop detects them and pauses for the person instead.

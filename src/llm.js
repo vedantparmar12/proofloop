@@ -98,7 +98,7 @@ async function ollamaGenerate(prompt, config, options) {
         prompt,
         stream: false,
         ...(options.json ? { format: 'json' } : {}),
-        options: { temperature: options.temperature ?? 0.2, num_ctx: options.numCtx ?? 16384 },
+        options: { temperature: options.temperature ?? 0.2, num_ctx: contextSize(prompt, options.numCtx) },
       }),
       signal: AbortSignal.timeout(config.timeoutMs),
     });
@@ -152,4 +152,15 @@ async function geminiGenerate(prompt, config) {
     const detail = String(error.stderr || '').trim().split('\n')[0].slice(0, 240);
     throw new ModelError(`Gemini CLI could not answer${detail ? `: ${detail}` : '. Check your Gemini CLI setup and retry.'}`);
   }
+}
+
+/**
+ * Ollama silently drops the start of a prompt that does not fit its context
+ * window, which loses the instructions. Size the window to the prompt
+ * (about 3 characters per token, plus room for the reply), within limits.
+ */
+export function contextSize(prompt, requested) {
+  const needed = Math.ceil(String(prompt).length / 3) + 4096;
+  const size = Math.max(requested || 0, needed, 8192);
+  return Math.min(Math.pow(2, Math.ceil(Math.log2(size))), Number(process.env.OLLAMA_MAX_CTX || 65536));
 }

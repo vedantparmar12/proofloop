@@ -25,6 +25,7 @@ const VERIFY_TEXT = 'proofloop-vault-v1';
 const SCRYPT = { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 let key = null;
 let lockTimer = null;
+let idleMinutesSetting = 30;
 
 function encrypt(plain, withKey = key) {
   const iv = randomBytes(12);
@@ -99,7 +100,8 @@ export function unlockVault(passphrase, { idleMinutes = 30 } = {}) {
   return vaultStatus();
 }
 
-function scheduleLock(minutes) {
+function scheduleLock(minutes = idleMinutesSetting) {
+  idleMinutesSetting = minutes;
   clearTimeout(lockTimer);
   if (minutes > 0) {
     lockTimer = setTimeout(lockVault, minutes * 60000);
@@ -115,6 +117,7 @@ export function lockVault() {
 
 function requireUnlocked() {
   if (!key) throw Object.assign(new Error('Unlock your saved logins first'), { status: 423 });
+  scheduleLock();
 }
 
 export function saveCredential(site, username, password) {
@@ -145,6 +148,8 @@ export function resetVault() {
  */
 export function credentialFor(pageUrl) {
   if (!key) return null;
+  // Using the vault counts as activity, so it locks only after real idle time.
+  scheduleLock();
   let url;
   try { url = new URL(pageUrl); } catch { return null; }
   const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);

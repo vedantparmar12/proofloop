@@ -122,6 +122,12 @@ app.use((request, response, next) => {
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('Cache-Control', 'no-store');
   response.vary('HX-Request');
+  // Refuse other Host names so a web page can't reach this local app through DNS rebinding.
+  const hostHeader = (request.get('host') || '').toLowerCase();
+  const hostName = hostHeader.startsWith('[') ? hostHeader.slice(0, hostHeader.indexOf(']') + 1) : hostHeader.split(':')[0];
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostName)) {
+    return response.status(403).json({ error: 'ProofLoop only answers on 127.0.0.1 or localhost' });
+  }
   const origin = request.get('origin');
   if (origin) {
     let hostname;
@@ -282,7 +288,9 @@ app.post('/api/discover', async (request, response) => {
   const report = { companies: [], search: null, added: [] };
   const profile = getProfile();
   const addBoard = (board) => {
-    const slug = normaliseSourceSlug(board.type, board.slug);
+    // One odd link (say, an http career page) must not lose the other boards found.
+    let slug;
+    try { slug = normaliseSourceSlug(board.type, board.slug); } catch { return; }
     if (addSourceIfNew(board.type, slug)) report.added.push(`${board.type}:${slug}`);
   };
   try {
@@ -719,8 +727,9 @@ async function prepareApplicationUntracked(job) {
   const key = duplicateKey(job);
   const twin = listJobs().find((other) => other.id !== job.id && other.application_id && duplicateKey(other) === key);
   if (twin) throw httpError(409, `You already have a ${twin.application_status} application for what looks like the same role (${twin.company}, ${twin.title}, from ${twin.source})`, { applicationId: twin.application_id });
-  if (preparing.has(job.id)) throw httpError(409, 'This job is already being prepared');
-  preparing.add(job.id);
+  // Keyed by role, so two listings of the same role can't be drafted at once.
+  if (preparing.has(key)) throw httpError(409, 'This job, or the same role from another board, is already being prepared');
+  preparing.add(key);
   try {
     const stored = getResumeProject();
     if (stored) {
@@ -738,7 +747,7 @@ async function prepareApplicationUntracked(job) {
     const atsCheck = await inspectCvPdf(pdfPath, profile);
     return createApplication(job.id, draft, path.basename(pdfPath), atsCheck);
   } finally {
-    preparing.delete(job.id);
+    preparing.delete(key);
   }
 }
 
@@ -759,7 +768,8 @@ async function runAssist(application) {
   if (result.paused) {
     recordFailure({ stage: result.paused === 'login-failed' ? 'login' : 'assist', target: `${application.company}: ${application.title}`, url: application.url, applicationId: application.id, reason: `${PAUSE_REASONS[result.paused] || `Paused: ${result.paused}`}${result.challenge && result.challenge !== 'code' ? ` (${result.challenge})` : ''}` });
   } else {
-    resolveFailures({ stage: 'assist', applicationId: application.id });
+    // A clean run settles earlier pauses and failed sign-ins for this application.
+    resolveFailures({ applicationId: application.id });
   }
   recordApplicationEvent(application.id, result.paused ? 'assist_paused' : 'assist_opened', result.paused
     ? `Paused: ${result.paused}${result.challenge ? ` (${result.challenge})` : ''}. No submission was recorded.`

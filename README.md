@@ -276,6 +276,9 @@ PROOFLOOP_URL=http://127.0.0.1:3000
 | `SCAN_INTERVAL_MINUTES` | Discovery | Timed scans of connected boards; off by default, minimum 30. |
 | `ASSIST_HOST_DELAY_MS` | Assisted apply queue | Wait between two portals on the same host; default 15000. |
 | `ASSIST_CHALLENGE_WAIT_MS` | Assisted apply | How long to wait for you to solve a CAPTCHA in the Chrome tab before pausing; default 120000. |
+| `LATEX_TIMEOUT_MS` | LaTeX | Compile time limit; default 180000 (Tectonic's first run downloads packages). |
+| `OLLAMA_MAX_CTX` | Ollama | Largest context window ProofLoop asks for; default 65536. Lower it if your model or memory is smaller. |
+| `PROOFLOOP_BROWSER_CHANNEL` | Assisted apply | `chrome` (default) or `chromium` for Playwright's Chromium. |
 | `PROOFLOOP_VAULT_PASSPHRASE` | Saved logins | Optional: unlock the vault at start. Safer to unlock in the dashboard instead. |
 | `JOBSPY_PYTHON` | Discovery | Optional absolute path to a Python executable with JobSpy installed; defaults to the isolated environment under `DATA_DIRECTORY/jobspy-venv`. |
 

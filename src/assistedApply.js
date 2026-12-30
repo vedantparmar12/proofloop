@@ -47,6 +47,8 @@ async function fillApplication(application, profile, pdfPath, options) {
     const credential = options.credentialFor?.(page.url());
     if (!credential) return { ...result, paused: 'login' };
     if (session.loginTried) return { ...result, paused: 'login-failed' };
+    // Never use a saved login on a form that creates an account; that is the person's step.
+    if (await looksLikeSignUp(page)) return { ...result, paused: 'login' };
     session.loginTried = true;
     const outcome = await signIn(page, credential);
     if (outcome !== 'ok') return { ...result, paused: outcome };
@@ -120,9 +122,18 @@ export async function closeAssistedBrowser() {
 async function getBrowserContext(options) {
   if (!contextPromise) {
     contextPromise = chromium.launchPersistentContext(path.join(dataDirectory, 'chromium-profile'), {
-      channel: 'chrome',
+      channel: process.env.PROOFLOOP_BROWSER_CHANNEL || 'chrome',
       headless: options.headless ?? false,
       viewport: null,
+    }).catch((error) => {
+      // A crash can leave the profile locked, or another ProofLoop may be using it.
+      if (/ProcessSingleton|SingletonLock|profile.*in use|user data directory is already in use/i.test(error.message)) {
+        throw new Error('The assisted Chrome profile is already in use. Close any Chrome window ProofLoop opened (or another running ProofLoop), then try again.');
+      }
+      if (/is not found at|Executable doesn't exist|distribution 'chrome' is not found/i.test(error.message)) {
+        throw new Error('Google Chrome is not installed. Install it, or set PROOFLOOP_BROWSER_CHANNEL=chromium after installing Playwright Chromium.');
+      }
+      throw error;
     });
     contextPromise.then((context) => {
       context.setDefaultTimeout(5000);
@@ -182,6 +193,19 @@ async function firstVisible(page, selectors) {
     if (await found.nth(index).isVisible()) return found.nth(index);
   }
   return null;
+}
+
+async function looksLikeSignUp(page) {
+  const passwords = page.locator('input[type="password"]');
+  let visible = 0;
+  for (let index = 0; index < await passwords.count(); index += 1) if (await passwords.nth(index).isVisible()) visible += 1;
+  if (visible > 1) return true;
+  const field = await firstVisible(page, ['input[type="password"]']);
+  if ((await field.getAttribute('autocomplete') || '').toLowerCase() === 'new-password') return true;
+  const form = field.locator('xpath=ancestor::form[1]');
+  const text = await (await form.count() ? form : page.locator('body')).innerText().catch(() => '');
+  return /create (an |your )?account|sign up|register|confirm password|re-?enter password/i.test(text)
+    && !/forgot (your )?password|sign in|log in/i.test(text);
 }
 
 async function signIn(page, credential) {

@@ -40,6 +40,10 @@ const server = createServer(async (request, response) => {
     }
     return;
   }
+  if (request.url === '/signup') {
+    response.setHeader('content-type', 'text/html');
+    return response.end('<!doctype html><form action="/session" method="post"><h2>Create an account</h2><input name="email" type="email"><input name="password" type="password"><input name="confirm" type="password"><button type="submit">Create account</button></form>');
+  }
   if (['/secure', '/account'].includes(request.url) && !/session=ok/.test(request.headers.cookie || '')) {
     response.setHeader('content-type', 'text/html');
     return response.end('<!doctype html><form action="/session" method="post"><input name="email" type="email"><input name="password" type="password"><button type="submit">Sign in</button></form>');
@@ -170,6 +174,14 @@ test('signs in with the saved login for that site, returns to the posting and fi
   assert.equal(result.cvAttached, true);
   await observed;
   assert.equal(submissions, 0, 'signing in never submits the application');
+});
+
+test('never uses a saved login on a create-account form', async () => {
+  const credentialFor = () => ({ username: 'ada@example.com', password: 'right-password' });
+  const before = signIns.length;
+  const result = await assistApplication({ ...application, id: 45, url: `${baseUrl}/signup` }, profile, pdfPath, { headless: true, credentialFor });
+  assert.equal(result.paused, 'login');
+  assert.equal(signIns.length, before, 'nothing was submitted');
 });
 
 test('waits while the person solves a CAPTCHA, then carries on filling', async () => {

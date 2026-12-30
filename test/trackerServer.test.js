@@ -121,3 +121,13 @@ test('discovery records sites it cannot read so they can be handled by hand', as
   assert.equal((await api('/api/discover', 'POST', {})).status, 400);
   assert.equal((await api('/api/discover', 'POST', { companies: Array.from({ length: 51 }, (_, index) => `c${index}.example`).join('\n') })).status, 400);
 });
+
+test('refuses requests that use another host name (DNS rebinding)', async () => {
+  const { request } = await import('node:http');
+  const status = await new Promise((resolve, reject) => {
+    const url = new URL(`${baseUrl}/api/state`);
+    request({ host: url.hostname, port: url.port, path: url.pathname, headers: { host: 'attacker.example:3000' } }, (response) => { response.resume(); resolve(response.statusCode); }).on('error', reject).end();
+  });
+  assert.equal(status, 403);
+  assert.equal((await api('/api/health')).status, 200);
+});

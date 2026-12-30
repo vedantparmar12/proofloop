@@ -33,6 +33,7 @@ const ollama = createServer(async (request, response) => {
   const { prompt, model } = JSON.parse(body);
   prompts.push(prompt);
   if (modelMode === 'missing') return response.writeHead(404).end(JSON.stringify({ error: `model "${model}" not found, try pulling it first` }));
+  if (modelMode === 'slow') await new Promise((resolve) => setTimeout(resolve, 400));
   let reply;
   if (prompt.includes('<resume-latex>')) {
     reply = { summary: 'Put Node.js and PostgreSQL first.', edits: [{ find: 'Built Node.js services', replace: 'Designed and built Node.js services', reason: 'matches role' }] };
@@ -206,4 +207,14 @@ test('batch prepare drafts the best open matches and stops when the model is off
   const drafts = (await api('/api/state')).body.applications.filter((item) => item.status === 'draft');
   const approved = await api('/api/batch/approve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids: [drafts[0].id, 99999] }) });
   assert.deepEqual(approved.body, { approved: [drafts[0].id], skipped: [99999] });
+});
+
+test('two listings of the same role prepared at once give one draft, not two', async () => {
+  const first = addJob(10, { source: 'lever', title: 'QA Engineer' });
+  const second = addJob(11, { source: 'greenhouse', title: 'QA Engineer' });
+  modelMode = 'slow';
+  const results = await Promise.all([first, second].map((id) => api(`/api/jobs/${id}/prepare`, { method: 'POST' })));
+  modelMode = 'ok';
+  assert.deepEqual(results.map((result) => result.status).sort(), [201, 409]);
+  assert.match(results.find((result) => result.status === 409).body.error, /already being prepared/);
 });

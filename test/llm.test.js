@@ -1,7 +1,7 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';
-import { generateJson, generateText, llmConfig, parseModelJson } from '../src/llm.js';
+import { contextSize, generateJson, generateText, llmConfig, parseModelJson } from '../src/llm.js';
 
 const config = llmConfig({ LLM_PROVIDER: 'ollama', OLLAMA_MODEL: 'tiny', LLM_TIMEOUT_MS: '2000' });
 
@@ -56,4 +56,14 @@ test('retries once with feedback when the JSON is incomplete, then gives up clea
 test('parses JSON wrapped in fences or prose', () => {
   assert.deepEqual(parseModelJson('Here you go:\n```json\n{"a": 1}\n```'), { a: 1 });
   assert.throws(() => parseModelJson(''), SyntaxError);
+});
+
+test('sizes the Ollama context to the prompt so instructions are not cut off', async () => {
+  assert.equal(contextSize('short'), 8192);
+  assert.equal(contextSize('x'.repeat(90000)), 65536);
+  assert.equal(contextSize('x'.repeat(30000)), 16384);
+  assert.equal(contextSize('x'.repeat(10)), 8192);
+  const { fetch, calls } = fakeFetch([{ body: { response: 'ok' } }]);
+  await generateText('y'.repeat(60000), { config, fetch });
+  assert.ok(calls[0].body.options.num_ctx >= 60000 / 3);
 });

@@ -35,10 +35,11 @@ function fakeRun(log = []) {
     const source = await readFile(file, 'utf8');
     log.push({ command, source });
     if (source.includes('BREAK')) {
-      await writeFile(file.replace(/\.tex$/, '.log'), '! Undefined control sequence.\nl.7 \\BREAK\n');
+      await writeFile(path.join(options.cwd, path.basename(file).replace(/\.tex$/, '.log')), '! Undefined control sequence.\nl.7 \\BREAK\n');
       throw Object.assign(new Error('failed'), { exitCode: 1 });
     }
-    await writeFile(file.replace(/\.tex$/, '.pdf'), '%PDF-1.4 fake');
+    // Real engines write output into the working folder under the main file's base name.
+    await writeFile(path.join(options.cwd, path.basename(file).replace(/\.tex$/, '.pdf')), '%PDF-1.4 fake');
   };
 }
 
@@ -123,4 +124,17 @@ test('falls back to the original resume when repair fails, and survives model er
   assert.equal(offline.source, resume);
   assert.equal(offline.compile.ok, true);
   assert.match(offline.warnings[0], /could not tailor the resume \(Ollama is not reachable\)/);
+});
+
+test('compiles a main file in a subfolder from the project root, like Overleaf', async () => {
+  const calls = [];
+  const imported = importLatexProject(writeZip({ 'src/main.tex': resume, 'img/logo.png': Buffer.from([1]) }));
+  assert.equal(imported.mainFile, 'src/main.tex');
+  const result = await compileLatex(imported.files, imported.mainFile, {
+    engine: 'pdflatex',
+    run: async (command, args, options) => { calls.push({ cwd: options.cwd, file: args.at(-1) }); await fakeRun()(command, args, options); },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(calls[0].file, path.join('src', 'main.tex'));
+  assert.ok(!calls[0].cwd.endsWith('src'), 'runs from the project root');
 });
