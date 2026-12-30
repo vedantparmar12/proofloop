@@ -70,3 +70,19 @@ test('the vault locks after real idle time, and using it counts as activity', as
   await wait(400);
   assert.equal(vault.vaultStatus().unlocked, false);
 });
+
+test('older vaults made with the original scrypt cost still unlock', async () => {
+  const { scryptSync, randomBytes, createCipheriv } = await import('node:crypto');
+  vault.resetVault();
+  const salt = randomBytes(16);
+  const legacyKey = scryptSync('legacy passphrase here', salt, 32, { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', legacyKey, iv);
+  const body = Buffer.concat([cipher.update('proofloop-vault-v1', 'utf8'), cipher.final()]);
+  db.prepare("INSERT INTO vault_meta (id, salt, verifier, params) VALUES (1, ?, ?, '')").run(salt, Buffer.concat([iv, cipher.getAuthTag(), body]));
+  assert.equal(vault.unlockVault('legacy passphrase here').unlocked, true);
+  vault.resetVault();
+  vault.unlockVault('a brand new passphrase');
+  assert.equal(JSON.parse(db.prepare('SELECT params FROM vault_meta').get().params).N, 2 ** 17, 'new vaults use the stronger cost');
+  vault.resetVault();
+});

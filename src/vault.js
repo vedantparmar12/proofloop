@@ -8,9 +8,11 @@ import { db } from './db.js';
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS vault_meta (
+    -- params: the scrypt cost used, as JSON; empty means the original cost.
     id INTEGER PRIMARY KEY CHECK (id = 1),
     salt BLOB NOT NULL,
-    verifier BLOB NOT NULL
+    verifier BLOB NOT NULL,
+    params TEXT NOT NULL DEFAULT ''
   );
   CREATE TABLE IF NOT EXISTS credentials (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -21,8 +23,14 @@ db.exec(`
   );
 `);
 
+if (!db.prepare('PRAGMA table_info(vault_meta)').all().some((column) => column.name === 'params')) {
+  db.exec("ALTER TABLE vault_meta ADD COLUMN params TEXT NOT NULL DEFAULT ''");
+}
+
 const VERIFY_TEXT = 'proofloop-vault-v1';
-const SCRYPT = { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+// New vaults use OWASP's scrypt cost (N=2^17); older vaults keep the cost they were made with.
+const SCRYPT = { N: 2 ** 17, r: 8, p: 1, maxmem: 256 * 1024 * 1024 };
+const LEGACY_SCRYPT = { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 let key = null;
 let lockTimer = null;
 let idleMinutesSetting = 30;
@@ -78,14 +86,15 @@ function maskUsername(value) {
 /** Creates the vault on first use, or unlocks it; wrong passphrases are refused. */
 export function unlockVault(passphrase, { idleMinutes = 30 } = {}) {
   if (typeof passphrase !== 'string' || passphrase.length < 10) throw Object.assign(new Error('Use a passphrase of at least 10 characters'), { status: 400 });
-  const meta = db.prepare('SELECT salt, verifier FROM vault_meta WHERE id = 1').get();
+  const meta = db.prepare('SELECT salt, verifier, params FROM vault_meta WHERE id = 1').get();
   if (!meta) {
     const salt = randomBytes(16);
     const derived = scryptSync(passphrase, salt, 32, SCRYPT);
-    db.prepare('INSERT INTO vault_meta (id, salt, verifier) VALUES (1, ?, ?)').run(salt, encrypt(VERIFY_TEXT, derived));
+    db.prepare('INSERT INTO vault_meta (id, salt, verifier, params) VALUES (1, ?, ?, ?)').run(salt, encrypt(VERIFY_TEXT, derived), JSON.stringify(SCRYPT));
     key = derived;
   } else {
-    const derived = scryptSync(passphrase, Buffer.from(meta.salt), 32, SCRYPT);
+    const params = meta.params ? JSON.parse(meta.params) : LEGACY_SCRYPT;
+    const derived = scryptSync(passphrase, Buffer.from(meta.salt), 32, params);
     let ok = false;
     try {
       const text = Buffer.from(decrypt(meta.verifier, derived));

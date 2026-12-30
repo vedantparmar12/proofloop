@@ -67,6 +67,9 @@ test('applies safe edits and skips unsafe, unmatched, duplicate or unbalanced on
     { find: '\\usepackage{hyperref}', replace: '' },
     { find: 'PostgreSQL', replace: 'PostgreSQL, 99% uptime' },
   ]);
+  for (const sneaky of ['^^5cinput{/etc/passwd}', '\\includegraphics{/etc/hosts}', '\\lstinputlisting{~/.ssh/id_rsa}', '\\import{/}{x}']) {
+    assert.equal(applyLatexEdits(resume, [{ find: 'Go, Python', replace: `Go, Python ${sneaky}` }]).rejected[0]?.reason, 'Replacement adds a command that is not allowed', sneaky);
+  }
   assert.equal(result.applied.length, 2);
   assert.match(result.source, /Designed and built payment APIs in Go \\& gRPC/);
   assert.match(result.source, /PostgreSQL, 99\\% uptime/);
@@ -83,6 +86,9 @@ test('applies safe edits and skips unsafe, unmatched, duplicate or unbalanced on
 
 test('compiles with shell escape off and reports missing compilers and readable errors', async () => {
   const log = [];
+  let environment;
+  await compileLatex(project().files, 'main.tex', { engine: 'pdflatex', run: async (command, args, options) => { environment = options.env; await fakeRun()(command, args, options); } });
+  assert.deepEqual([environment.shell_escape, environment.openin_any, environment.openout_any], ['f', 'p', 'p'], 'TeX may not read or write outside the project');
   const ok = await compileLatex(project().files, 'main.tex', { engine: 'pdflatex', run: fakeRun(log) });
   assert.equal(ok.ok, true);
   assert.equal(ok.pdf.subarray(0, 4).toString(), '%PDF');

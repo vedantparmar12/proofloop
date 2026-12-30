@@ -55,5 +55,5 @@ test('assist queue waits between portals on one host and stops at a CAPTCHA', as
   assert.ok(waits[0] > 4000);
   assert.equal(result.done.length, 2);
   assert.equal(result.stoppedAt.applicationId, 3);
-  assert.match(result.stoppedAt.message, /complete a CAPTCHA in the Chrome tab\. Then select Continue queue/);
+  assert.match(result.stoppedAt.message, /CAPTCHA.*Solve it in the Chrome tab.*Then select Continue queue/);
 });

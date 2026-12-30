@@ -26,17 +26,23 @@ candidate@example.com \\quad +44 1234 567890
 \\end{document}
 `;
 const prompts = [];
+const formats = [];
 let modelMode = 'ok';
 const ollama = createServer(async (request, response) => {
   let body = '';
   for await (const chunk of request) body += chunk;
-  const { prompt, model } = JSON.parse(body);
+  const { prompt, model, format } = JSON.parse(body);
   prompts.push(prompt);
+  formats.push(format);
   if (modelMode === 'missing') return response.writeHead(404).end(JSON.stringify({ error: `model "${model}" not found, try pulling it first` }));
   if (modelMode === 'slow') await new Promise((resolve) => setTimeout(resolve, 400));
   let reply;
   if (prompt.includes('<resume-latex>')) {
-    reply = { summary: 'Put Node.js and PostgreSQL first.', edits: [{ find: 'Built Node.js services', replace: 'Designed and built Node.js services', reason: 'matches role' }] };
+    reply = {
+      summary: 'Put Node.js and PostgreSQL first.', edits: [{ find: 'Built Node.js services', replace: 'Designed and built Node.js services', reason: 'matches role' }],
+      recruiterMessage: 'Hello hiring team, my Node.js and PostgreSQL work fits this backend role well.',
+      coverLetter: 'I am applying for the backend role. I have built Node.js services backed by PostgreSQL and accessible web applications with automated tests, as my resume shows.',
+    };
   } else {
     reply = {
       recruiterMessage: 'Hello hiring team, my Node.js and PostgreSQL work fits this backend role well.',
@@ -132,7 +138,11 @@ test('uploads an Overleaf ZIP, tailors it with Ollama, compiles it, and keeps it
   }) });
 
   const jobId = addJob(1);
+  const callsBefore = prompts.length;
   const prepared = await api(`/api/jobs/${jobId}/prepare`, { method: 'POST' });
+  assert.equal(prompts.length - callsBefore, 1, 'one model call writes the resume edits and both letters');
+  assert.equal(typeof formats.at(-1), 'object', 'the reply is constrained by a JSON schema');
+  assert.ok(formats.at(-1).required.includes('coverLetter'));
   assert.equal(prepared.status, 201, JSON.stringify(prepared.body));
   assert.equal(prepared.body.cv_format, 'latex');
   assert.match(prepared.body.tailored_cv, /Designed and built Node\.js services/);
@@ -144,8 +154,7 @@ test('uploads an Overleaf ZIP, tailors it with Ollama, compiles it, and keeps it
   assert.match(prepared.body.resume_version, /^latex:[0-9a-f]{8}$/);
   const quality = JSON.parse(prepared.body.quality_check);
   assert.ok(['pass', 'warn', 'fail'].includes(quality.status));
-  assert.equal(quality.checks.length, 5);
-  assert.ok(prompts.some((prompt) => prompt.includes('The CV itself is tailored separately')));
+  assert.equal(quality.checks.length, 6);
 
   const zip = await api(`/api/applications/${prepared.body.id}/latex`);
   assert.equal(zip.status, 200);

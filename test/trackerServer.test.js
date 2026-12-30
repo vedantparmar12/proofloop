@@ -141,9 +141,26 @@ test('answer bank, analytics and setup check endpoints', async () => {
   const analytics = await api('/api/analytics');
   assert.equal(analytics.status, 200);
   assert.ok(analytics.body.total.submitted >= 1, 'the confirmed application from the earlier test counts');
-  const setup = await api('/api/setup');
+  assert.equal((await api('/api/setup')).status, 404, 'setup runs commands, so it is POST only');
+  const setup = await api('/api/setup', 'POST');
   assert.equal(setup.status, 200);
   assert.ok(setup.body.checks.some((check) => check.id === 'latex'));
   const applications = await fetch(`${baseUrl}/views/applications`, { headers: { 'HX-Request': 'true' } }).then((response) => response.text());
   assert.match(applications, /What gets replies/);
+});
+
+test('refuses cross-site requests, sends a strict CSP, and will not open job links on this computer', async () => {
+  const crossSite = await fetch(`${baseUrl}/api/state`, { headers: { 'sec-fetch-site': 'cross-site' } });
+  assert.equal(crossSite.status, 403);
+  assert.equal((await fetch(`${baseUrl}/api/state`, { headers: { 'sec-fetch-site': 'same-site' } })).status, 403);
+  const page = await fetch(`${baseUrl}/`);
+  assert.match(page.headers.get('content-security-policy'), /script-src 'self'/);
+  assert.equal(page.headers.get('x-frame-options'), 'DENY');
+  const jobId = db.prepare(`INSERT INTO jobs (source, source_job_id, company, title, url, description)
+    VALUES ('careers', 'local1', 'Router', 'Admin', 'http://127.0.0.1:8080/admin', 'x')`).run().lastInsertRowid;
+  const applicationId = db.prepare(`INSERT INTO applications (job_id, tailored_cv, recruiter_message, cover_letter, pdf_path, status)
+    VALUES (?, 'cv', 'Hello team, short note.', 'Cover letter text', 'x.pdf', 'approved')`).run(jobId).lastInsertRowid;
+  const result = await api(`/api/applications/${applicationId}/assist`, 'POST');
+  assert.equal(result.status, 400);
+  assert.match(result.body.error, /private network/);
 });

@@ -60,7 +60,9 @@ import { deleteAnswer, getAnswer, listAnswers, saveAnswer, suggestAnswers } from
 import { runSetupChecks } from './setup.js';
 import { createHash } from 'node:crypto';
 import { runResearch, searchConfig } from './research.js';
-import { BATCH_LIMIT, annotateDuplicates, assistQueue, duplicateKey, pickJobsToPrepare, prepareBatch } from './queue.js';
+import { BATCH_LIMIT, PAUSE_REASONS, annotateDuplicates, assistQueue, duplicateKey, pickJobsToPrepare, prepareBatch } from './queue.js';
+import { isPrivateAddress } from './research.js';
+import { lookup } from 'node:dns/promises';
 import { renderView, renderJobs, renderSources, renderDraft, renderJob, renderCvText, renderAssist, renderCounts, renderActivity, renderLatexStatus, renderResearchRun, renderQueueResult, renderManualKit, renderDiscoverResult, renderVault, renderAnswers, renderSuggestions, renderSetup } from './views.js';
 
 const require = createRequire(import.meta.url);
@@ -110,15 +112,6 @@ let batchRunning = false;
 let scanRunning = null;
 let lastScheduledScan = null;
 const preparing = new Set();
-const PAUSE_REASONS = {
-  'login-or-captcha': 'The portal asked for a sign-in, a code or a CAPTCHA. Finish it in Chrome, or fill the form yourself.',
-  login: 'The portal asked you to sign in and no saved login matches this site. Sign in in Chrome, or save a login for it.',
-  captcha: 'The portal showed a CAPTCHA or bot check and it was not solved in time. Solve it in the Chrome tab, then select Assisted apply again, or fill the form yourself.',
-  'two-factor': 'The portal asked for a sign-in code. Enter it in Chrome, then continue.',
-  'login-failed': 'Signing in with your saved login did not work. Check the saved password, or sign in yourself in Chrome.',
-  'manual-form': 'ProofLoop did not recognise this form. Fill it yourself with the manual-fill kit.',
-  'different-site': 'The portal moved to a different site. Continue there yourself with the manual-fill kit.',
-};
 const hostVisits = new Map();
 const outcomeSchema = z.object({
   outcome: z.enum(OUTCOME_STAGES),
@@ -137,6 +130,14 @@ app.use((request, response, next) => {
   if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostName)) {
     return response.status(403).json({ error: 'ProofLoop only answers on 127.0.0.1 or localhost' });
   }
+  // Browsers label cross-site requests; refuse them so another site can't trigger
+  // actions here (even simple GETs such as an image tag pointing at this app).
+  const fetchSite = request.get('sec-fetch-site');
+  if (fetchSite && !['same-origin', 'none'].includes(fetchSite)) {
+    return response.status(403).json({ error: 'Cross-site requests are not allowed' });
+  }
+  response.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
+  response.setHeader('X-Frame-Options', 'DENY');
   const origin = request.get('origin');
   if (origin) {
     let hostname;
@@ -488,7 +489,7 @@ app.put('/api/applications/:id', async (request, response) => {
   const { pdfPath, report } = await rebuildCv(application, draft.tailoredCv);
   const atsCheck = await inspectCvPdf(pdfPath, getProfile());
   updateDraft(id, draft, path.basename(pdfPath), atsCheck, report);
-  setApplicationExtras(id, { qualityCheck: qualityFor(application, draft.tailoredCv) });
+  setApplicationExtras(id, { qualityCheck: qualityFor(application, draft) });
   const updated = getApplication(id);
   if (isHtmx(request)) return response.type('html').send(renderDraft(updated));
   response.json(updated);
@@ -504,7 +505,7 @@ app.post('/api/applications/:id/approve', async (request, response) => {
     const { pdfPath, report } = await rebuildCv(application, draft.tailoredCv);
     const atsCheck = await inspectCvPdf(pdfPath, getProfile());
     updateDraft(id, draft, path.basename(pdfPath), atsCheck, report);
-    setApplicationExtras(id, { qualityCheck: qualityFor(application, draft.tailoredCv) });
+    setApplicationExtras(id, { qualityCheck: qualityFor(application, draft) });
   }
   const approved = setApplicationStatus(id, 'approved');
   if (isHtmx(request)) return sendView(response, 'applications');
@@ -537,7 +538,7 @@ app.post('/api/applications/:id/fill-answer', async (request, response) => {
   response.json({ filled: true });
 });
 
-app.get('/api/setup', async (request, response) => {
+app.post('/api/setup', async (request, response) => {
   const report = await runSetupChecks();
   if (isHtmx(request)) return response.type('html').send(renderSetup(report));
   response.json(report);
@@ -794,8 +795,9 @@ async function prepareApplicationUntracked(job) {
     const stored = getResumeProject();
     if (stored) {
       const project = loadResumeProject(stored);
-      const letters = await createDraft(profile, job, { includeCv: false });
-      const tailored = await tailorLatexProject(project, profile, job);
+      // One model call writes the resume edits and both letters.
+      const tailored = await tailorLatexProject(project, profile, job, { withLetters: true });
+      const { letters } = tailored;
       const artifacts = await saveLatexArtifacts(randomUUID(), tailored, project.mainFile);
       const atsCheck = await inspectCvPdf(artifacts.pdfPath, profile);
       const created = createApplication(job.id, { ...letters, tailoredCv: tailored.source }, path.basename(artifacts.pdfPath), atsCheck, {
@@ -803,7 +805,7 @@ async function prepareApplicationUntracked(job) {
       });
       setApplicationExtras(created.id, {
         resumeVersion: `latex:${shortHash(stored.zip)}`,
-        qualityCheck: checkResumeQuality(latexToText(project.source), latexToText(tailored.source), job),
+        qualityCheck: checkResumeQuality(latexToText(project.source), latexToText(tailored.source), job, `${letters.coverLetter}\n${letters.recruiterMessage}`),
       });
       return getApplication(created.id);
     }
@@ -813,7 +815,7 @@ async function prepareApplicationUntracked(job) {
     const created = createApplication(job.id, draft, path.basename(pdfPath), atsCheck);
     setApplicationExtras(created.id, {
       resumeVersion: `cv:${shortHash(profile.cv_text)}`,
-      qualityCheck: checkResumeQuality(profile.cv_text, draft.tailoredCv, job),
+      qualityCheck: checkResumeQuality(profile.cv_text, draft.tailoredCv, job, `${draft.coverLetter}\n${draft.recruiterMessage}`),
     });
     return getApplication(created.id);
   } finally {
@@ -822,6 +824,14 @@ async function prepareApplicationUntracked(job) {
 }
 
 async function runAssist(application) {
+  // A job link from a feed must not point Chrome (with your details) at this computer or your network.
+  if (process.env.PROOFLOOP_ALLOW_LOCAL_PORTALS !== '1') {
+    const host = new URL(application.url).hostname.replace(/^\[|\]$/g, '');
+    const addresses = await lookup(host, { all: true }).catch(() => []);
+    if (!addresses.length || addresses.some((entry) => isPrivateAddress(entry.address))) {
+      throw httpError(400, 'This application link points at this computer or a private network, so ProofLoop will not open it. Open it yourself if you trust it.');
+    }
+  }
   let result;
   try {
     result = await assistApplication(application, getProfile(), path.join(dataDirectory, path.basename(application.pdf_path)), {
@@ -851,14 +861,15 @@ function shortHash(value) {
   return createHash('sha256').update(value || '').digest('hex').slice(0, 8);
 }
 
-function qualityFor(application, tailoredCv) {
+function qualityFor(application, draft) {
   const job = getJob(application.job_id);
+  const letters = `${draft.coverLetter}\n${draft.recruiterMessage}`;
   if (application.cv_format === 'latex') {
     const stored = getResumeProject();
     const base = stored ? loadResumeProject(stored).source : '';
-    return checkResumeQuality(base ? latexToText(base) : getProfile().cv_text, latexToText(tailoredCv), job);
+    return checkResumeQuality(base ? latexToText(base) : getProfile().cv_text, latexToText(draft.tailoredCv), job, letters);
   }
-  return checkResumeQuality(getProfile().cv_text, tailoredCv, job);
+  return checkResumeQuality(getProfile().cv_text, draft.tailoredCv, job, letters);
 }
 
 // Re-scores open jobs with the local embedding model; quiet when it is off.

@@ -57,14 +57,14 @@ export async function prepareBatch(jobs, prepareOne) {
   return { prepared, failed, stopped: null };
 }
 
-const PAUSE_HELP = {
-  'login-or-captcha': 'needs you to sign in or complete a CAPTCHA in the Chrome tab',
-  login: 'needs you to sign in in the Chrome tab (no saved login matches)',
-  captcha: 'needs you to complete a CAPTCHA in the Chrome tab',
-  'two-factor': 'needs a sign-in code in the Chrome tab',
-  'login-failed': 'could not sign in with your saved login; check it or sign in yourself',
-  'manual-form': 'has a form ProofLoop does not recognise, so fill it yourself',
-  'different-site': 'moved to a different site, so continue there yourself',
+// What each assisted-apply pause means, for the Tracker and the queue.
+export const PAUSE_REASONS = {
+  login: 'The portal asked you to sign in and no saved login matches this site. Sign in in Chrome, or save a login for it.',
+  captcha: 'The portal showed a CAPTCHA or bot check that was not solved in time. Solve it in the Chrome tab, or fill the form yourself.',
+  'two-factor': 'The portal asked for a sign-in code. Enter it in Chrome, then continue.',
+  'login-failed': 'Signing in with your saved login did not work. Check the saved password, or sign in yourself in Chrome.',
+  'manual-form': 'ProofLoop did not recognise this form. Fill it yourself with the manual-fill kit.',
+  'different-site': 'The portal moved to a different site. Continue there yourself with the manual-fill kit.',
 };
 
 /**
@@ -93,7 +93,7 @@ export async function assistQueue(applications, assistOne, options = {}) {
         done,
         stoppedAt: {
           applicationId: application.id, company: application.company, title: application.title, reason: result.paused,
-          message: `${application.company} (${application.title}) ${PAUSE_HELP[result.paused] || 'needs you'}. Then select Continue queue.`,
+          message: `${application.company} (${application.title}): ${PAUSE_REASONS[result.paused] || 'needs you.'} Then select Continue queue.`,
         },
       };
     }
