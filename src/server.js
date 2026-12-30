@@ -49,7 +49,10 @@ import { rankJob } from './matcher.js';
 import { createDraft } from './gemini.js';
 import { createCvPdf, extractCvText, inspectCvPdf } from './documents.js';
 import { assistApplication, fillAnswer, getQuestions } from './assistedApply.js';
-import { OUTCOME_STAGES } from './outcomes.js';
+import { OUTCOME_STAGES, daysSince, isFollowUpDue } from './outcomes.js';
+import { draftFollowUp, factCheck, prepareInterview } from './assistant.js';
+import { forgetEdits, learnFromEdit, listEditExamples, styleGuide } from './edits.js';
+import { IMPORT_LIMITS, readImport, saveImport } from './importer.js';
 import { compileLatex, importLatexProject, latexToText, tailorLatexProject } from './latex.js';
 import { llmConfig, providerLabel } from './llm.js';
 import { readZip, writeZip } from './zip.js';
@@ -63,13 +66,14 @@ import { runResearch, searchConfig } from './research.js';
 import { BATCH_LIMIT, PAUSE_REASONS, annotateDuplicates, assistQueue, duplicateKey, pickJobsToPrepare, prepareBatch } from './queue.js';
 import { isPrivateAddress } from './research.js';
 import { lookup } from 'node:dns/promises';
-import { renderView, renderJobs, renderSources, renderDraft, renderJob, renderCvText, renderAssist, renderCounts, renderActivity, renderLatexStatus, renderResearchRun, renderQueueResult, renderManualKit, renderDiscoverResult, renderVault, renderAnswers, renderSuggestions, renderSetup } from './views.js';
+import { renderView, renderJobs, renderSources, renderDraft, renderJob, renderCvText, renderAssist, renderCounts, renderActivity, renderLatexStatus, renderResearchRun, renderQueueResult, renderManualKit, renderDiscoverResult, renderVault, renderAnswers, renderSuggestions, renderSetup, renderInterviewPrep, renderFollowUp, renderFactCheck, renderImportResult } from './views.js';
 
 const require = createRequire(import.meta.url);
 const port = Number(process.env.PORT || 3000);
 const app = express();
 http.setStore(httpCacheStore);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024, files: 1 } });
+const csvUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: IMPORT_LIMITS.maxBytes, files: 1 } });
 const zipUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
 
 const profileSchema = z.object({
@@ -486,10 +490,7 @@ app.put('/api/applications/:id', async (request, response) => {
   if (!application) return response.status(404).json({ error: 'Application not found' });
   if (application.status !== 'draft') return response.status(409).json({ error: 'Only draft applications can be edited' });
   const draft = draftSchema.parse(request.body);
-  const { pdfPath, report } = await rebuildCv(application, draft.tailoredCv);
-  const atsCheck = await inspectCvPdf(pdfPath, getProfile());
-  updateDraft(id, draft, path.basename(pdfPath), atsCheck, report);
-  setApplicationExtras(id, { qualityCheck: qualityFor(application, draft) });
+  await saveEditedDraft(application, draft);
   const updated = getApplication(id);
   if (isHtmx(request)) return response.type('html').send(renderDraft(updated));
   response.json(updated);
@@ -501,11 +502,7 @@ app.post('/api/applications/:id/approve', async (request, response) => {
   if (!application) return response.status(404).json({ error: 'Application not found' });
   if (application.status !== 'draft') return response.status(409).json({ error: 'Only drafts can be approved' });
   if (isHtmx(request)) {
-    const draft = draftSchema.parse(request.body);
-    const { pdfPath, report } = await rebuildCv(application, draft.tailoredCv);
-    const atsCheck = await inspectCvPdf(pdfPath, getProfile());
-    updateDraft(id, draft, path.basename(pdfPath), atsCheck, report);
-    setApplicationExtras(id, { qualityCheck: qualityFor(application, draft) });
+    await saveEditedDraft(application, draftSchema.parse(request.body));
   }
   const approved = setApplicationStatus(id, 'approved');
   if (isHtmx(request)) return sendView(response, 'applications');
@@ -580,6 +577,63 @@ app.post('/api/applications/:id/outcome', (request, response) => {
   response.status(201).json(event);
 });
 
+// Interview prep from the job, your resume and any research run on this job.
+app.post('/api/applications/:id/interview-prep', async (request, response) => {
+  const application = requireApplication(request);
+  if (application.status === 'draft') throw httpError(409, 'Approve the application before preparing for the interview');
+  const job = getJob(application.job_id);
+  const run = listResearch(50).find((item) => item.job_id === job.id);
+  const research = run ? [run.result.summary, ...run.result.findings.map((item) => `- ${item.point}`)].join('\n') : null;
+  const prep = { ...(await prepareInterview(getProfile(), application, job, research)), createdAt: new Date().toISOString() };
+  setApplicationExtras(application.id, { interviewPrep: prep });
+  if (isHtmx(request)) return response.type('html').send(renderInterviewPrep(prep));
+  response.json(prep);
+});
+
+// A follow-up note for you to copy and send yourself. ProofLoop never sends it.
+app.post('/api/applications/:id/follow-up', async (request, response) => {
+  const application = requireApplication(request);
+  if (application.status !== 'submitted' || application.outcome) throw httpError(409, 'Follow-ups are for submitted applications with no outcome yet');
+  if (!application.submitted_at) throw httpError(409, 'This application has no submitted date, so ProofLoop cannot tell if a follow-up is due');
+  if (!isFollowUpDue(application.submitted_at)) throw httpError(409, 'It is too soon to follow up on this application');
+  const days = daysSince(application.submitted_at);
+  const note = { ...(await draftFollowUp(getProfile(), application, getJob(application.job_id), days)), createdAt: new Date().toISOString() };
+  setApplicationExtras(application.id, { followUp: note });
+  if (isHtmx(request)) return response.type('html').send(renderFollowUp(note));
+  response.json(note);
+});
+
+// Asks the model to list each claim and quote the base resume that supports it.
+app.post('/api/applications/:id/fact-check', async (request, response) => {
+  const application = requireApplication(request);
+  if (!application.tailored_cv) throw httpError(409, 'This application has no tailored resume to check');
+  const latex = application.cv_format === 'latex';
+  const stored = latex ? getResumeProject() : null;
+  const master = stored ? latexToText(loadResumeProject(stored).source) : getProfile().cv_text;
+  if (String(master).trim().length < 50) throw httpError(400, 'Add your base resume in Profile first');
+  const tailored = latex ? latexToText(application.tailored_cv) : application.tailored_cv;
+  const result = await factCheck(master, tailored, `${application.cover_letter}\n${application.recruiter_message}`);
+  setApplicationExtras(application.id, { factCheck: result });
+  if (isHtmx(request)) return response.type('html').send(renderFactCheck(result));
+  response.json(result);
+});
+
+// Past applications from a CSV file or pasted CSV text.
+app.post('/api/import', csvUpload.single('file'), (request, response) => {
+  const text = request.file ? request.file.buffer.toString('utf8') : z.string().max(IMPORT_LIMITS.maxBytes).parse(request.body?.csv ?? '');
+  if (!text.trim()) throw httpError(400, 'Choose a CSV file or paste CSV text');
+  const { rows, skipped } = readImport(text);
+  const result = { ...saveImport(rows), skipped };
+  if (isHtmx(request)) return response.status(201).type('html').send(renderImportResult(result));
+  response.status(201).json(result);
+});
+
+app.post('/api/edits/forget', (request, response) => {
+  forgetEdits();
+  if (isHtmx(request)) return response.type('html').send('<p>Forgotten. New drafts will not use your earlier edits.</p>');
+  response.status(204).end();
+});
+
 app.get('/api/applications/:id/pdf', async (request, response) => {
   const application = getApplication(idParameter(request.params.id));
   if (!application) return response.status(404).json({ error: 'Application not found' });
@@ -606,7 +660,7 @@ app.use((error, _request, response, _next) => {
     return response.status(400).json({ error: error.issues[0]?.message || 'Invalid input' });
   }
   if (error instanceof multer.MulterError) {
-    return response.status(400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? (error.field === 'project' ? 'Project ZIPs must be 20 MB or smaller' : 'CV files must be 8 MB or smaller') : error.message });
+    return response.status(400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? ({ project: 'Project ZIPs must be 20 MB or smaller', file: 'Import files must be 2 MB or smaller' }[error.field] || 'CV files must be 8 MB or smaller') : error.message });
   }
   console.error(error);
   const status = [400, 403, 404, 409, 423, 429, 502].includes(error.status) ? error.status : 500;
@@ -641,8 +695,23 @@ function dashboardState() {
   return {
     profile: getProfile(), sources: listSources(), jobs: annotateDuplicates(listJobs()), applications: listApplications(),
     metrics: getApplicationMetrics(), activity: listApplicationEvents(), resume: resumeProjectSummary(),
-    research: listResearch(), searchProvider: searchConfig().provider, failures: listFailures(), vault: vaultStatus(), analytics: responseAnalytics(submittedForAnalytics()), answers: listAnswers(),
+    research: listResearch(), searchProvider: searchConfig().provider, failures: listFailures(), vault: vaultStatus(), analytics: responseAnalytics(submittedForAnalytics()), answers: listAnswers(), editExamples: listEditExamples().length,
   };
+}
+
+function requireApplication(request) {
+  const application = getApplication(idParameter(request.params.id));
+  if (!application) throw httpError(404, 'Application not found');
+  return application;
+}
+
+// Saves your edited draft; the paragraphs you changed teach later drafts your style.
+async function saveEditedDraft(application, draft) {
+  const { pdfPath, report } = await rebuildCv(application, draft.tailoredCv);
+  const atsCheck = await inspectCvPdf(pdfPath, getProfile());
+  updateDraft(application.id, draft, path.basename(pdfPath), atsCheck, report);
+  learnFromEdit({ tailoredCv: application.tailored_cv, recruiterMessage: application.recruiter_message, coverLetter: application.cover_letter }, draft);
+  setApplicationExtras(application.id, { qualityCheck: qualityFor(application, draft), factCheck: null });
 }
 
 function isHtmx(request) {
@@ -796,7 +865,7 @@ async function prepareApplicationUntracked(job) {
     if (stored) {
       const project = loadResumeProject(stored);
       // One model call writes the resume edits and both letters.
-      const tailored = await tailorLatexProject(project, profile, job, { withLetters: true });
+      const tailored = await tailorLatexProject(project, profile, job, { withLetters: true, styleGuide: styleGuide() });
       const { letters } = tailored;
       const artifacts = await saveLatexArtifacts(randomUUID(), tailored, project.mainFile);
       const atsCheck = await inspectCvPdf(artifacts.pdfPath, profile);
@@ -809,7 +878,7 @@ async function prepareApplicationUntracked(job) {
       });
       return getApplication(created.id);
     }
-    const draft = await createDraft(profile, job);
+    const draft = await createDraft(profile, job, { styleGuide: styleGuide() });
     const pdfPath = await createCvPdf(draft.tailoredCv, `${randomUUID()}.pdf`);
     const atsCheck = await inspectCvPdf(pdfPath, profile);
     const created = createApplication(job.id, draft, path.basename(pdfPath), atsCheck);
